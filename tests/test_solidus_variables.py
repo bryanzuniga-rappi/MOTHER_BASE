@@ -84,14 +84,15 @@ def test_fountain9_recommendation_is_never_modified_by_the_reinforcement():
     assert got[10] == 3        # solo Fountain9 (mínimo 3); un refuerzo a 9 DOH habría enviado 9
 
 
-def test_summary_and_health_check_report_the_target_of_each_bucket():
-    run = run_planning(special_doh_targets={"INFALTABLE": 2.0, "KVI": 6.0}, include_special_doh_fill=False)
-    # sin Refuerzo corriendo, la verificación final sigue evaluando cada bucket con su DOH
-    below = {r["RETAIL_ID"]: r["DOH_OBJETIVO"] for r in run["golden_health_check"]["below_target"]}
-    assert below[10] == 2.0 and below[13] == 6.0 and 11 not in below
-    assert run["kvi_universe_report"]["enabled"] is True
-    assert run["kvi_universe_report"]["target_doh"] == 6.0
-    assert run["golden_universe_report"]["enabled"] is True
+def test_summary_keeps_bucket_targets_without_building_hidden_health_reports():
+    targets = {"INFALTABLE": 2.0, "KVI": 6.0}
+    run = run_planning(special_doh_targets=targets)
+    assert run["special_doh"]["doh_by_bucket"] == targets
+    assert lines(run)[10] == 2 and lines(run)[13] == 6
+    # Los diagnósticos eliminados de la UI ya no se calculan a escondidas.
+    for key in ("golden_health_check", "golden_universe_report", "infaltable_universe_report",
+                "anchor_universe_report", "kvi_universe_report"):
+        assert run[key]["enabled"] is False
 
 
 def test_special_doh_text_names_each_bucket():

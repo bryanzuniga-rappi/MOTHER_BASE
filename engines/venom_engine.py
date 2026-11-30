@@ -625,7 +625,7 @@ def apply_venom_engine(
         if approved is not None:
             for allocation, (_source, _quantity, owner) in zip(result.allocation_rows[-len(picks):], approved):
                 allocation["OWNER_NAME"] = owner
-        result.base_rows.append(base_row)
+        result.base_rows.append(engine.compact_report_keys(base_row))
         next_order += 1
 
         summary["lines_sent_ddmrp"] += 1
@@ -797,7 +797,7 @@ def apply_venom_engine(
                     catalogs=catalogs,
                     reason_column=reason_column,
                 )
-                result.base_rows.append(base_row)
+                result.base_rows.append(engine.compact_report_keys(base_row))
                 next_order += 1
 
                 summary["lines_sent_oowl"] += 1

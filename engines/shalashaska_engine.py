@@ -769,7 +769,7 @@ def apply_shalashaska_engine(
                         f"STOCK_REMANENTE_{configured_source}": configured_remaining,
                     }
                 )
-            result.base_rows.append(base_row)
+            result.base_rows.append(engine.compact_report_keys(base_row))
             next_order += 1
             stores_sent.add(destination)
 

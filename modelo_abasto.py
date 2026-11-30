@@ -20,6 +20,7 @@ import io
 import math
 import re
 import statistics
+import sys
 import unicodedata
 
 import openpyxl
@@ -54,6 +55,19 @@ class Config:
 
 
 CONFIG = Config()
+
+
+def compact_report_keys(row: dict[str, Any]) -> dict[str, Any]:
+    """Comparte nombres de columnas, sin cambiar valores ni identidad de la fila.
+
+    Los f-strings por origen creaban decenas de cadenas idénticas NUEVAS por
+    cada caso. Con 200k filas esto puede costar cientos de MiB innecesarios.
+    Sólo se internan nombres de columnas, nunca SKUs, textos o datos del usuario.
+    """
+    shared = {sys.intern(key) if isinstance(key, str) else key: value for key, value in row.items()}
+    row.clear()
+    row.update(shared)
+    return row
 
 # Capacidad "infinita" finita: evita inf en floor() y sigue siendo comparable.
 UNLIMITED_CAPACITY_M3 = 1e15
@@ -2480,7 +2494,7 @@ def plan_transfers(
                     f"STOCK_REMANENTE_{source}": stock_remaining[(source, sku)],
                 }
             )
-        base_rows.append(report_row)
+        base_rows.append(compact_report_keys(report_row))
 
         if (
             stock_insufficient

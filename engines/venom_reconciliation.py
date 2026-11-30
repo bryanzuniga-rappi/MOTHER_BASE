@@ -12,6 +12,7 @@ import math
 import time
 
 import modelo_abasto as engine
+from modules.planning_runtime import memory_snapshot
 from engines.venom_engine import apply_venom_engine, compute_ddmrp_zones, TRIGGER_ZONES
 
 MAX_RECONCILIATION_SECONDS = 15.0
@@ -19,22 +20,9 @@ MIN_MEMORY_HEADROOM = 64 * 1024 * 1024
 
 
 def _memory_headroom():
-    """Memoria libre del contenedor, si Linux publica su límite; sin dependencias."""
-    for limit_path, usage_path in (
-        ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.current"),
-        ("/sys/fs/cgroup/memory/memory.limit_in_bytes", "/sys/fs/cgroup/memory/memory.usage_in_bytes"),
-    ):
-        try:
-            with open(limit_path) as handle:
-                limit = handle.read().strip()
-            if limit == "max":
-                return None
-            with open(usage_path) as handle:
-                used = int(handle.read().strip())
-            return max(int(limit) - used, 0)
-        except (OSError, ValueError):
-            continue
-    return None
+    """Misma medición que el pipeline, incluyendo límites cgroup ancestros."""
+    headroom = memory_snapshot()["headroom_mib"]
+    return int(headroom * 1024**2) if headroom is not None else None
 
 
 def reconcile_venom_planning(
