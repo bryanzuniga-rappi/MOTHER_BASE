@@ -1564,7 +1564,7 @@ def calculate_target_quantity(row: dict[str, Any], config: Config) -> tuple[int,
 
 # ---- Motor de asignación ------------------------------------------------
 
-def source_stock_components(catalogs: Catalogs, source: int, sku: int) -> dict[str, Any]:
+def source_stock_components(catalogs: Catalogs, source: int, sku: int, *, owner_totals=None) -> dict[str, Any]:
     base = max(catalogs.stock_base.get((source, sku), 0.0), 0.0)
     unavailable = max(catalogs.unavailable_stock.get((source, sku), 0.0), 0.0)
     # Si el SKU no aparece en absoluto en COPÉRNICO para este origen (ni
@@ -1578,7 +1578,7 @@ def source_stock_components(catalogs: Catalogs, source: int, sku: int) -> dict[s
     adjusted = max(base - unavailable - copernico_unusable, 0.0)
     owner_total: int | None = None
     if source in OWNER_SPLIT_SOURCES:
-        owner_total = sum(
+        owner_total = owner_totals.get((source, sku), 0) if owner_totals is not None else sum(
             quantity
             for (owner_source, owner_sku, _), quantity in catalogs.owner_stock.items()
             if owner_source == source and owner_sku == sku
@@ -1598,6 +1598,20 @@ def source_stock_components(catalogs: Catalogs, source: int, sku: int) -> dict[s
     }
 
 
+def operational_route_key(row: dict[str, Any]) -> tuple[int, int, int, bool]:
+    """La entrega de Venom (+4) es un pedido distinto de la entrega normal."""
+    return (
+        int(row["WAREHOUSE_SOURCE"]),
+        int(row["WAREHOUSE_DESTINATION"]),
+        int(row["RETAIL_ID"]),
+        "VENOM" in str(row.get("PLANNING_REASON", "")).upper(),
+    )
+
+
+def operational_task_key(row: dict[str, Any]) -> tuple[int, int, int, bool, str]:
+    return (*operational_route_key(row), str(row.get("OWNER_NAME", "")))
+
+
 def apply_owner_inventory_partition(
     result: "PlanningResult",
     catalogs: Catalogs,
@@ -1609,12 +1623,12 @@ def apply_owner_inventory_partition(
 
     original_rows = list(result.allocation_rows)
     explicit_tasks = {
-        (r["WAREHOUSE_SOURCE"], r["WAREHOUSE_DESTINATION"], r["RETAIL_ID"], r.get("OWNER_NAME", ""))
+        operational_task_key(r)
         for r in original_rows if r.get("OWNER_NAME") or r["WAREHOUSE_SOURCE"] not in OWNER_SPLIT_SOURCES
     }
-    explicit_routes = {key[:3] for key in explicit_tasks}
+    explicit_routes = {key[:4] for key in explicit_tasks}
     pending_routes = {
-        (r["WAREHOUSE_SOURCE"], r["WAREHOUSE_DESTINATION"], r["RETAIL_ID"])
+        operational_route_key(r)
         for r in original_rows if r["WAREHOUSE_SOURCE"] in OWNER_SPLIT_SOURCES and not r.get("OWNER_NAME")
     } - explicit_routes
     extra_task_budget = max(config.max_tasks - len(explicit_tasks) - len(pending_routes), 0)
@@ -1643,7 +1657,7 @@ def apply_owner_inventory_partition(
             owner_lines[(source, reserved_owner)] += 1
             continue
 
-        route = (source, int(original["WAREHOUSE_DESTINATION"]), sku)
+        route = operational_route_key(original)
         pools = [(owner, quantity) for (src, product, owner), quantity in remaining.items()
                  if src == source and product == sku and quantity > 0]
         pools.sort(key=lambda item: ((*route, item[0]) not in explicit_tasks,
@@ -1683,19 +1697,20 @@ def apply_owner_inventory_partition(
 
     result.allocation_rows = partitioned
     result.tasks_used = len({
-        (r["WAREHOUSE_SOURCE"], r["WAREHOUSE_DESTINATION"], r["RETAIL_ID"], r.get("OWNER_NAME", ""))
+        operational_task_key(r)
         for r in partitioned if int(r.get("QUANTITY", 0)) > 0
     })
     setattr(result, "owner_partition_applied", True)
 
     if units_cut:
-        remaining_by_source_key: Counter[tuple[int, int, int]] = Counter()
+        remaining_by_source_key: Counter[tuple[int, int, int, bool]] = Counter()
         for allocation in partitioned:
             remaining_by_source_key[
                 (
                     int(allocation["WAREHOUSE_DESTINATION"]),
                     int(allocation["RETAIL_ID"]),
                     int(allocation["WAREHOUSE_SOURCE"]),
+                    "VENOM" in str(allocation.get("PLANNING_REASON", "")).upper(),
                 )
             ] += int(allocation["QUANTITY"])
 
@@ -1704,15 +1719,16 @@ def apply_owner_inventory_partition(
         for row in result.base_rows:
             destination = int(row["WAREHOUSE_DESTINATION"])
             sku = int(row["RETAIL_ID"])
+            is_venom = "VENOM" in str(row.get("TIPO_DE_CORTE", "")).upper()
             source_parts = []
             assigned = 0
             for source in config.origin_warehouses:
                 previous_source = int(row.get(f"ASIGNADO_{source}", 0) or 0)
                 available = remaining_by_source_key[
-                    (destination, sku, source)
+                    (destination, sku, source, is_venom)
                 ]
                 quantity = min(previous_source, available)
-                remaining_by_source_key[(destination, sku, source)] -= quantity
+                remaining_by_source_key[(destination, sku, source, is_venom)] -= quantity
                 row[f"ASIGNADO_{source}"] = quantity
                 assigned += quantity
                 if quantity:

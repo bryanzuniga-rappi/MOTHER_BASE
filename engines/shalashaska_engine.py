@@ -735,6 +735,7 @@ def apply_shalashaska_engine(
                     "y share de ventas entre rutas que ya salían desde el origen."
                 ),
                 "POR_MERMAR_ORIGEN": int(candidate["STOCK_AVAILABLE"]),
+                "OBJETIVO_EVACUACION_ORIGEN": int(available),
                 "VALOR_POR_MERMAR": float(candidate["VALUE_STOCK"]),
                 "FECHA_LLEGADA": candidate["ARRIVAL_DATE"].isoformat(),
                 "FECHA_CADUCIDAD": candidate["EXPIRATION_DATE"].isoformat(),

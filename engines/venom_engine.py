@@ -1,6 +1,8 @@
 """Venom Engine — llenado DDMRP posterior a toda la planeación.
 
-Posición: después de Liquid; antes de Kazuhira y de la partición por OWNER.
+Posición en LIT: cierre después de los engines normales y de la partición OWNER.
+La conciliación incremental prepara sus asignaciones sobre la planeación final;
+este módulo valida DDMRP y emite el detalle. No hay reserva anticipada.
 Entrada: stock remanente, lo ya asignado en la corrida y CATALOGO (ADU, LIST_TYPE).
 Salida: filas NUEVAS en allocation_rows y base_rows; nunca consolida con
 líneas existentes del mismo origen-destino-SKU (el reporte separa lo de Venom).
@@ -33,6 +35,8 @@ import modelo_abasto as engine
 
 VENOM_REASON = "ENVIADO POR VENOM ENGINE"
 VENOM_CUT = "ENVIADOS POR VENOM ENGINE"
+
+
 
 # Perfil medio estándar de DDMRP: ni corto/largo lead time, ni baja/alta
 # variabilidad.
@@ -199,6 +203,7 @@ def _new_base_row_template(
     store: dict[str, Any],
     catalogs: engine.Catalogs,
     config: engine.Config,
+    stock_cache: dict | None = None,
 ) -> dict[str, Any]:
     base_row: dict[str, Any] = {
         "ORDEN_PLANIFICACION": order,
@@ -215,7 +220,10 @@ def _new_base_row_template(
         "TIPO_DE_CORTE": VENOM_CUT,
     }
     for source in config.origin_warehouses:
-        info = engine.source_stock_components(catalogs, source, sku)
+        info = (
+            stock_cache[(source, sku)] if stock_cache is not None
+            else engine.source_stock_components(catalogs, source, sku)
+        )
         base_row.update(
             {
                 f"STOCK_BASE_{source}": info["base"],
@@ -225,6 +233,7 @@ def _new_base_row_template(
                 f"STOCK_INICIAL_AJUSTADO_{source}": info["adjusted"],
                 f"BLOQUEO_REGIONAL_{source}": False,
                 f"BLOQUEO_FRECUENCIA_{source}": False,
+                f"BLOQUEO_STORAGE_{source}": False,
                 f"VALUE_{source}": engine.source_value_category(
                     catalogs, source, sku
                 ),
@@ -262,6 +271,7 @@ def apply_venom_engine(
     cap_to_store_capacity: bool = False,
     manual_skus_by_origin: dict[int, set[int]] | None = None,
     only_manual_skus: bool = False,
+    precomputed_allocations: dict | None = None,
 ) -> dict[str, Any]:
     """Corre el llenado DDMRP de Venom al final de toda la planeación.
 
@@ -348,7 +358,7 @@ def apply_venom_engine(
 
     # --- 1) Universo de candidatos DDMRP (Infaltable/Golden/Anchor/KVI/BL) --
     dd_pairs: set[tuple[int, int]] = set()
-    if only_manual_skus:
+    if only_manual_skus or precomputed_allocations is not None:
         section_types = set()
     if "IS_KVI" in section_types:
         dd_pairs |= {
@@ -374,13 +384,25 @@ def apply_venom_engine(
             and engine.clean_text(info.get("list_type")).upper() == "BL"
         }
 
-    manual_pairs = {
+    manual_pairs = set() if precomputed_allocations is not None else {
         (destination, manual_sku)
         for manual_sku in manual_origins_by_sku
         for destination in destinations
     }
-    summary["manual_pairs"] = len(manual_pairs)
+    summary["manual_pairs"] = len(manual_origins_by_sku) * len(destinations)
     dd_pairs |= manual_pairs
+    if precomputed_allocations is not None:
+        dd_pairs = set(precomputed_allocations)
+
+    stock_cache = None
+    if precomputed_allocations is not None:
+        owner_totals = Counter()
+        for (source, sku, _owner), quantity in catalogs.owner_stock.items():
+            owner_totals[(source, sku)] += quantity
+        stock_cache = {
+            (source, sku): engine.source_stock_components(catalogs, source, sku, owner_totals=owner_totals)
+            for _destination, sku in dd_pairs for source in config.origin_warehouses
+        }
 
     handled_pairs: set[tuple[int, int]] = set()
     no_adu_pairs: set[tuple[int, int]] = set()
@@ -495,7 +517,8 @@ def apply_venom_engine(
                 summary["units_cut_by_capacity"] += quantity_needed - cap_units
                 quantity_to_send = cap_units
                 capacity_capped = True
-        picks = _allocate_across_origins(
+        approved = None if precomputed_allocations is None else precomputed_allocations[(destination, sku)]
+        picks = [(source, quantity) for source, quantity, _owner in approved] if approved is not None else _allocate_across_origins(
             catalogs,
             config,
             result,
@@ -508,6 +531,8 @@ def apply_venom_engine(
         )
         if not picks:
             continue
+        if approved is not None and sum(quantity for _, quantity in picks) > quantity_to_send:
+            raise RuntimeError("Venom: la conciliación excede la necesidad DDMRP final.")
 
         handled_pairs.add((destination, sku))
         assigned_total = sum(quantity for _, quantity in picks)
@@ -520,6 +545,7 @@ def apply_venom_engine(
             store=store,
             catalogs=catalogs,
             config=config,
+            stock_cache=stock_cache,
         )
         profile = engine.product_priority_profile(catalogs, destination, sku)
         origenes_usados = ", ".join(f"{source}:{qty}" for source, qty in picks)
@@ -596,6 +622,9 @@ def apply_venom_engine(
             catalogs=catalogs,
             reason_column=reason_column,
         )
+        if approved is not None:
+            for allocation, (_source, _quantity, owner) in zip(result.allocation_rows[-len(picks):], approved):
+                allocation["OWNER_NAME"] = owner
         result.base_rows.append(base_row)
         next_order += 1
 

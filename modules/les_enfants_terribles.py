@@ -1,8 +1,8 @@
 """Les Enfants Terribles — módulo de planeación (UI y orquestación).
 
 Posición: ejecuta, en orden, Naked → Otacon → Solidus (AVL, Preventivo,
-Refuerzo, Cobertura sin Fountain9) → Shalashaska → Liquid → Venom → Kazuhira → partición
-OWNER → Insumos, con un presupuesto de tareas compartido. ENGINE_INFO es el
+Refuerzo, Cobertura sin Fountain9) → Shalashaska → Liquid → Kazuhira → partición
+OWNER → conciliación Venom → Insumos, con un presupuesto de tareas compartido. ENGINE_INFO es el
 registro de qué hace cada engine (lo usan pantalla y PDF).
 Entrada: Bulk de Fountain9, DATA_TRANSFERS y COPÉRNICO.
 Salida: zip con CSV de carga, Excel y PDF ejecutivo, más reportes en pantalla.
@@ -74,6 +74,7 @@ from engines.venom_engine import (
     apply_venom_engine,
     empty_venom_summary,
 )
+from engines.venom_reconciliation import reconcile_venom_planning, refresh_execution_summaries
 from engines.mission_control import select_engine_rows
 from mother_base_theme import (
     inject_mother_base_theme,
@@ -544,7 +545,7 @@ PLANNING_REASON_COLUMN = "PLANNING_REASON"
 
 # Sello de versión (resultados, advertencias y run['build']). Subir en cada
 # entrega.
-APP_BUILD = "2026-10-07 · naked-otacon-v2"
+APP_BUILD = "2026-11-30 · venom-reconciliation-v2"
 
 # REGLA_DEMANDA de filas de cobertura, nunca de la necesidad original de
 # Fountain9; 'Requerido' las excluye.
@@ -3381,9 +3382,9 @@ def ordered_breakdown_rows(
 # TIPO_DE_CORTE que NO aparezca aquí se le atribuye a la pasada base
 # Naked/Solidus (la cascada principal de plan_transfers).
 # --- Registro de engines (orden real de ejecución) -------------------------
-# Naked → Otacon → Solidus → Shalashaska → Liquid → Venom → Kazuhira.
+# Naked → Otacon → Solidus → Shalashaska → Liquid → Kazuhira → cierre Venom.
 ENGINE_ORDER = (
-    "Naked", "Otacon", "Solidus", "Shalashaska", "Liquid", "Venom", "Kazuhira", "Insumos",
+    "Naked", "Otacon", "Solidus", "Shalashaska", "Liquid", "Kazuhira", "Venom", "Insumos",
 )
 NO_COVERAGE = "—"
 COVERAGE_FOUNTAIN9 = "Fountain9"
@@ -3509,9 +3510,9 @@ ENGINE_INFO: dict[str, dict[str, Any]] = {
         ),
     },
     "Venom": {
-        "stage": "Etapa 6",
+        "stage": "Etapa 7",
         "role": "Recompone buffers DDMRP sobre lo ya planeado.",
-        "position": "Después de Liquid, antes de Kazuhira.",
+        "position": "Cierre sobre todos los engines normales y OWNER, antes de generar archivos.",
         "card": (
             "Recompone buffers DDMRP sobre lo ya planeado: si la posición neta cae bajo "
             "el disparador, pide hasta el techo verde. Configuras LTF, VF, ciclo de "
@@ -3526,9 +3527,9 @@ ENGINE_INFO: dict[str, dict[str, Any]] = {
         ),
     },
     "Kazuhira": {
-        "stage": "Etapa 7",
+        "stage": "Etapa 6",
         "role": "Garantía final: cubre todo quiebre que aún sea posible resolver.",
-        "position": "Última pasada, antes de la partición OWNER. Solo Big Boss.",
+        "position": "Última pasada normal, antes de OWNER y del cierre Venom. Solo Big Boss.",
         "card": (
             "Última red de seguridad: cubre todo quiebre posible de las tiendas que se "
             "planean hoy, venga o no de Fountain9. Lo que no cubre queda declarado con "
@@ -3556,6 +3557,8 @@ ENGINE_INFO: dict[str, dict[str, Any]] = {
 
 def attribute_row(row: dict[str, Any]) -> tuple[str, str]:
     """(engine, cobertura) que generó esta fila de BASE_TRANSFERS."""
+    if row.get("RECONCILIATION_ENGINE"):
+        return row["RECONCILIATION_ENGINE"], row["RECONCILIATION_COVERAGE"]
     tipo = str(row.get("TIPO_DE_CORTE", ""))
     hit = ENGINE_COVERAGE_BY_CUT.get(tipo)
     if hit is not None:
@@ -3568,6 +3571,8 @@ def attribute_row(row: dict[str, Any]) -> tuple[str, str]:
             return ("Kazuhira", NO_COVERAGE)
         return (SWEEP_ONLY_ENGINE, NO_COVERAGE)
     if rule == "FOUNTAIN9_DOI":
+        return ("Naked", COVERAGE_FOUNTAIN9)
+    if rule == "PILOTO_F9_CANTIDAD_CODEC":
         return ("Naked", COVERAGE_FOUNTAIN9)
     if rule == "OTACON_F9_PROTEGIDO":
         return ("Otacon", COVERAGE_FOUNTAIN9)
@@ -3670,9 +3675,10 @@ def build_engine_summary_rows(
         key = ENGINE_COVERAGE_BY_REASON.get(
             str(line.get(PLANNING_REASON_COLUMN, "")), ("Naked", COVERAGE_FOUNTAIN9)
         )
-        task_key = tuple(line.get(c) for c in ("WAREHOUSE_SOURCE", "WAREHOUSE_DESTINATION", "RETAIL_ID", "OWNER_NAME"))
-        if task_key[:3] == (None, None, None):
+        if all(line.get(c) is None for c in ("WAREHOUSE_SOURCE", "WAREHOUSE_DESTINATION", "RETAIL_ID")):
             task_key = ("fixture", index)
+        else:
+            task_key = engine.operational_task_key(line)
         if task_key not in seen_task_keys:
             tasks[key] += 1
             seen_task_keys.add(task_key)
@@ -7726,6 +7732,52 @@ def execute_planning(
             catalogs,
             config.origin_warehouses,
         )
+        # Sólo prepara parámetros. NO reserva tareas ni stock antes de planear.
+        # El cierre normal/Venom ocurre después de todos los engines normales.
+        venom_options = None
+        if include_venom_engine:
+            venom_catalog_lookup, venom_catalog_warnings = load_venom_catalog_lookup(data_path)
+            catalogs.warnings.extend(venom_catalog_warnings)
+            effective_venom_origins = tuple(source for source in venom_origins if source in origins)
+            effective_venom_destinations = tuple(
+                destination for destination in venom_destinations
+                if destination not in engine_blocked_store_ids
+            )
+            if (
+                effective_venom_origins and effective_venom_destinations
+                and (venom_section_types or any((venom_manual_skus_by_origin or {}).values()))
+            ):
+                venom_options = dict(
+                    venom_origins=effective_venom_origins,
+                    venom_destinations=effective_venom_destinations,
+                    section_types=set(venom_section_types),
+                    lead_time_days=float(venom_lead_time_days),
+                    consider_current_planning=venom_consider_current_planning,
+                    catalog_lookup=venom_catalog_lookup,
+                    closed_or_excluded_store_ids=engine_blocked_store_ids,
+                    blocked_cities=blocked_cities,
+                    reason_column=PLANNING_REASON_COLUMN,
+                    ltf=float(venom_ltf),
+                    vf=float(venom_vf),
+                    min_green_units=venom_min_green_units,
+                    order_cycle_days=float(venom_order_cycle_days),
+                    trigger_zone=venom_trigger_zone,
+                    subtract_lead_time_demand=venom_subtract_lead_time_demand,
+                    consider_incoming=venom_consider_incoming,
+                    shipping_multiple=int(venom_shipping_multiple),
+                    cap_to_store_capacity=venom_cap_to_store_capacity,
+                    manual_skus_by_origin={
+                        int(source): set(skus) - excluded_sku_set
+                        for source, skus in (venom_manual_skus_by_origin or {}).items()
+                    },
+                    only_manual_skus=venom_only_manual_skus,
+                )
+            if kazuhira_ignore_task_budget:
+                kazuhira_ignore_task_budget = False
+                catalogs.warnings.append(
+                    "Venom activo: se desactivó el bypass de tareas de Kazuhira "
+                    "para respetar el máximo global declarado."
+                )
         # 1) La cantidad DOI de Fountain9 se protege antes de cualquier
         # ampliación. Con Naked activo se etiqueta como Naked; con Naked
         # apagado, Otacon conserva exactamente esa primera pasada y únicamente
@@ -8158,77 +8210,6 @@ def execute_planning(
                     f"{liquid_summary['skipped_task_limit']:,} sin presupuesto de "
                     "tareas restante."
                 )
-        venom_summary = empty_venom_summary(include_venom_engine)
-        if include_venom_engine:
-            venom_catalog_lookup, venom_catalog_warnings = load_venom_catalog_lookup(
-                data_path
-            )
-            catalogs.warnings.extend(venom_catalog_warnings)
-            effective_venom_origins = tuple(
-                source for source in venom_origins if source in origins
-            )
-            effective_venom_destinations = tuple(
-                destination
-                for destination in venom_destinations
-                if destination not in engine_blocked_store_ids
-            )
-            if not effective_venom_origins:
-                result.warnings.append(
-                    "Venom Engine: activo, pero sin orígenes válidos "
-                    "seleccionados (deben estar entre los orígenes de CODEC). "
-                    "No se generaron líneas."
-                )
-            elif not effective_venom_destinations:
-                result.warnings.append(
-                    "Venom Engine: activo, pero ninguna tienda destino "
-                    "seleccionada quedó disponible (revisa exclusiones y "
-                    "ciudades bloqueadas). No se generaron líneas."
-                )
-            elif not venom_section_types and not any(
-                (venom_manual_skus_by_origin or {}).values()
-            ):
-                result.warnings.append(
-                    "Venom Engine: activo, pero no se seleccionó ningún tipo "
-                    "de sección ni SKUs específicos. No se generaron líneas."
-                )
-            else:
-                venom_summary = apply_venom_engine(
-                    result,
-                    catalogs,
-                    config,
-                    venom_origins=effective_venom_origins,
-                    venom_destinations=effective_venom_destinations,
-                    section_types=set(venom_section_types),
-                    lead_time_days=float(venom_lead_time_days),
-                    consider_current_planning=venom_consider_current_planning,
-                    catalog_lookup=venom_catalog_lookup,
-                    closed_or_excluded_store_ids=engine_blocked_store_ids,
-                    blocked_cities=blocked_cities,
-                    reason_column=PLANNING_REASON_COLUMN,
-                    ltf=float(venom_ltf),
-                    vf=float(venom_vf),
-                    min_green_units=venom_min_green_units,
-                    order_cycle_days=float(venom_order_cycle_days),
-                    trigger_zone=venom_trigger_zone,
-                    subtract_lead_time_demand=venom_subtract_lead_time_demand,
-                    consider_incoming=venom_consider_incoming,
-                    shipping_multiple=int(venom_shipping_multiple),
-                    cap_to_store_capacity=venom_cap_to_store_capacity,
-                    manual_skus_by_origin={
-                        int(source): set(skus) - excluded_sku_set
-                        for source, skus in (venom_manual_skus_by_origin or {}).items()
-                    },
-                    only_manual_skus=venom_only_manual_skus,
-                )
-                result.warnings.append(
-                    "Venom Engine (DDMRP post-planeación, lead time "
-                    f"{venom_lead_time_days:g}d): "
-                    f"{venom_summary['lines_sent_ddmrp']:,} líneas DDMRP y "
-                    f"{venom_summary['lines_sent_oowl']:,} líneas OOWL; "
-                    f"{venom_summary['units_sent']:,} unidades adicionales en "
-                    f"{venom_summary['tasks_added']:,} tareas nuevas del "
-                    "presupuesto compartido."
-                )
 
         kazuhira_skip_reasons: dict[tuple[int, int], str] = {}
         kazuhira_summary = empty_avl_summary(include_kazuhira_engine, 1.0)
@@ -8369,11 +8350,75 @@ def execute_planning(
                 + ")."
             )
 
+        if include_venom_engine and venom_options is not None:
+            for row in result.base_rows:
+                row["RECONCILIATION_ENGINE"], row["RECONCILIATION_COVERAGE"] = attribute_row(row)
         owner_summary = engine.apply_owner_inventory_partition(
             result,
             catalogs,
             config,
         )
+        venom_summary = empty_venom_summary(include_venom_engine)
+        if include_venom_engine and venom_options is not None:
+            print("Conciliando planeación final con Venom (ajuste incremental acotado)…")
+            venom_summary = reconcile_venom_planning(
+                result, catalogs, config,
+                base_attribution=attribute_row,
+                allocation_attribution=lambda row: ENGINE_COVERAGE_BY_REASON.get(
+                    str(row.get(PLANNING_REASON_COLUMN, "")), ("Otacon", COVERAGE_FOUNTAIN9)
+                ),
+                **venom_options,
+            )
+            refresh_execution_summaries(
+                result, catalogs, config,
+                {("Solidus", COVERAGE_AVL): avl_summary,
+                 ("Solidus", COVERAGE_PREVENTIVE): preventive_summary,
+                 ("Solidus", COVERAGE_SPECIAL_DOH): special_doh_summary,
+                 ("Solidus", COVERAGE_NO_FOUNTAIN9): no_fountain9_summary,
+                 ("Shalashaska", NO_COVERAGE): shalashaska_summary,
+                 ("Liquid", NO_COVERAGE): liquid_summary,
+                 ("Kazuhira", NO_COVERAGE): kazuhira_summary},
+                attribute_row,
+                lambda row: ENGINE_COVERAGE_BY_REASON.get(
+                    str(row.get(PLANNING_REASON_COLUMN, "")), ("Otacon", COVERAGE_FOUNTAIN9)
+                ),
+            )
+            print(
+                f"Cierre Venom: {venom_summary['normal_tasks_final']:,} normales + "
+                f"{venom_summary['tasks_added']:,} Venom = {result.tasks_used:,} / "
+                f"{config.max_tasks:,} tareas; ajuste: "
+                f"{venom_summary['reconciliation_seconds']:.2f}s."
+            )
+        elif include_venom_engine:
+            result.warnings.append(
+                "Venom activo sin universo válido: revisa orígenes, destinos, "
+                "secciones/SKUs y exclusiones. No se reservaron ni recortaron tareas."
+            )
+        if include_venom_engine:
+            # Venom cuenta como otra tarea aunque coincida origen/destino/SKU
+            # con el pedido normal; OWNER tampoco debe colapsar ambas fechas.
+            actual_venom_tasks = len({
+                engine.operational_task_key(row)
+                for row in result.allocation_rows
+                if "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper()
+                and int(row.get("QUANTITY", 0)) > 0
+            })
+            venom_summary.update(
+                tasks_added=actual_venom_tasks,
+                global_task_limit=config.max_tasks,
+            )
+            if result.tasks_used > config.max_tasks:
+                raise RuntimeError(
+                    "Presupuesto global de tareas excedido: "
+                    f"{result.tasks_used:,} > {config.max_tasks:,}, incluido Venom."
+                )
+            result.warnings.append(
+                f"Presupuesto compartido: {result.tasks_used - actual_venom_tasks:,} "
+                f"tareas normales + {actual_venom_tasks:,} Venom = "
+                f"{result.tasks_used:,} / {config.max_tasks:,}. "
+                f"Tareas normales retiradas por conciliación: "
+                f"{venom_summary.get('normal_tasks_removed', 0):,}."
+            )
         health_check_catalog_rows = ensure_catalog_rows()
         golden_health_check = build_golden_infaltable_anchor_health_check(
             result,
@@ -8625,6 +8670,15 @@ def execute_planning(
             output_dir,
         )
         local_files = [Path(path) for path in local_files]
+        if include_venom_engine:
+            reconciliation_path = output_dir / f"Conciliacion_Venom_{run_date:%d-%m-%Y}.csv"
+            fields = ["normal_tasks_before", "normal_tasks_final", "normal_tasks_removed",
+                      "normal_units_removed", "tasks_added", "units_sent", "global_task_limit",
+                      "reconciliation_candidates", "reconciliation_evaluations",
+                      "reconciliation_pending", "reconciliation_seconds",
+                      "reconciliation_timed_out", "reconciliation_memory_limited"]
+            engine.write_csv(reconciliation_path, [{key: venom_summary.get(key, "") for key in fields}], fields)
+            local_files.append(reconciliation_path)
         if fountain9_audit:
             audit_path = output_dir / f"Auditoria_Fountain9_{run_date:%d-%m-%Y}.csv"
             audit_columns = list(dict.fromkeys(k for row in fountain9_audit for k in row))
@@ -10300,6 +10354,15 @@ def render_results(run: dict[str, Any]) -> None:
     planning_summary = run.get("analytics", {}).get("summary", {})
     st.markdown('<div class="result-title">PLANEACIÓN LISTA.</div>', unsafe_allow_html=True)
     render_primary_downloads(run)
+    venom_status = run.get("venom", {})
+    if venom_status.get("reconciliation_timed_out") or venom_status.get("reconciliation_memory_limited"):
+        reason = "memoria disponible" if venom_status.get("reconciliation_memory_limited") else "tiempo de conciliación"
+        st.warning(
+            f"Venom: conciliación incompleta por protección de {reason}. "
+            "Los archivos contienen únicamente pedidos válidos dentro del máximo; "
+            "quedaron candidatos Venom pendientes de evaluar o completar. "
+            "Consulta el archivo Conciliacion_Venom incluido en el ZIP."
+        )
 
     swa_report = run.get("swa_report", {})
     if swa_report.get("enabled"):
@@ -11090,7 +11153,7 @@ def render_results(run: dict[str, Any]) -> None:
     st.markdown(
         """
         <div class="report-note">
-            Un bloque por engine, en orden de ejecución: Naked → Otacon → Solidus → Shalashaska → Liquid → Venom → Kazuhira, más Insumos como anexo. Solidus agrupa 4 coberturas de catálogo (AVL, Preventivo, Refuerzo y Cobertura sin Fountain9); los mínimos (hardcode) son de Otacon.
+            Un bloque por engine, en orden de ejecución: Naked → Otacon → Solidus → Shalashaska → Liquid → Kazuhira → cierre Venom, más Insumos como anexo. Solidus agrupa 4 coberturas de catálogo (AVL, Preventivo, Refuerzo y Cobertura sin Fountain9); los mínimos (hardcode) son de Otacon.
         </div>
         """,
         unsafe_allow_html=True,
@@ -12963,7 +13026,7 @@ def render() -> None:
         include_venom_engine = bool(st.session_state["mb_engine_venom_enabled"])
         if render_action_card(
             key="engine_venom_card",
-            eyebrow="ENGINE / 06 · DDMRP POST-PLANEACIÓN",
+            eyebrow="ENGINE / 07 · DDMRP POST-PLANEACIÓN",
             title="VENOM ENGINE",
             description=ENGINE_INFO["Venom"]["card"],
             active=include_venom_engine,
@@ -12975,6 +13038,12 @@ def render() -> None:
             st.session_state["mb_engine_venom_enabled"] = not include_venom_engine
             st.rerun()
         if include_venom_engine:
+            st.caption(
+                "Venom se calcula sobre la planeación normal terminada y ajusta "
+                "tareas/stock dentro del máximo global de CODEC. Sus pedidos "
+                "(+4 días) siguen separados. No reserva inventario por anticipado "
+                "ni vuelve a ejecutar toda la planeación."
+            )
             venom_left, venom_right = st.columns([2, 1])
             with venom_left:
                 venom_origins = st.multiselect(
@@ -13183,7 +13252,7 @@ def render() -> None:
         )
         if render_action_card(
             key="engine_kazuhira_card",
-            eyebrow="ENGINE / 07 · GARANTÍA TOTAL",
+            eyebrow="ENGINE / 06 · GARANTÍA TOTAL",
             title="KAZUHIRA ENGINE",
             description=(
                 ENGINE_INFO["Kazuhira"]["card"]

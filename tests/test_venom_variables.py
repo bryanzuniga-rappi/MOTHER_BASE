@@ -245,19 +245,24 @@ def pipeline(**overrides):
     return {sku: qty for (_s, sku), qty in _bulk_lines(run).items()}, run
 
 
-def test_kazuhira_sees_only_what_the_other_engines_left_not_what_venom_used():
-    """Capacidad 5 unidades: Naked usa 4. Venom (con su tope) usa SUS 5 aparte;
-    a Kazuhira le queda 1 unidad, no 0."""
+def test_kazuhira_finishes_before_venom_and_keeps_its_own_volume():
+    """El cierre considera también Kazuhira: usa 1 unidad normal del SKU 11;
+    Venom tiene su propio cupo de 5 unidades sin consumir capacidad normal."""
     sent, run = pipeline(venom_cap_to_store_capacity=True)
     assert sent[10] == 4
-    assert sent[11] == 5                      # los 5 propios de Venom, no el 1 que sobraba
-    assert sent[12] == 1                      # Kazuhira: 5 - 4 (Naked), sin contar a Venom
+    assert sent[11] == 5  # La última línea de este helper es la línea Venom.
+    assert run["kazuhira"]["units_added"] == 1
+    assert run["venom"]["units_sent"] == 5
+    assert run["units"] == 10  # 4 normales + 1 Kazuhira + 5 Venom separados.
     assert run["venom"]["cap_to_store_capacity"] is True
 
 
 def test_without_the_venom_cap_kazuhira_is_not_affected_either():
-    sent, _ = pipeline(venom_cap_to_store_capacity=False)
-    assert sent[11] == 10 and sent[12] == 1   # Venom sin tope (zona verde 4 => 10); Kazuhira igual: 1
+    sent, run = pipeline(venom_cap_to_store_capacity=False)
+    assert sent[11] == 9  # Venom reconoce la unidad ya asignada por Kazuhira.
+    assert run["kazuhira"]["units_added"] == 1
+    assert run["venom"]["units_sent"] == 9
+    assert run["units"] == 14
 
 
 def test_pipeline_passes_venom_parameters_to_the_engine():
