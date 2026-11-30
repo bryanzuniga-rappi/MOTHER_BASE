@@ -2805,7 +2805,13 @@ def enrich_operational_bulk_rows(
         row["WAREHOUSE_NAME"] = store.get("warehouse_name", "")
         row["STORAGE"] = storage
         row["TOTAL_M3"] = round(quantity * float(m3_per_unit), 6)
-        row["PLANNED_DATE"] = planned_date_for_storage(storage, run_date)
+        # Venom es una reposición post-planeación: independientemente del
+        # storage, se programa cuatro días después de la corrida. Las líneas
+        # restantes conservan el calendario por storage.
+        if "VENOM" in str(row.get("PLANNING_REASON", "")).upper():
+            row["PLANNED_DATE"] = (run_date + timedelta(days=4)).strftime("%d-%m-%Y")
+        else:
+            row["PLANNED_DATE"] = planned_date_for_storage(storage, run_date)
 
 
 def excel_safe(value: Any) -> Any:
@@ -3110,6 +3116,16 @@ def consolidate_operational_rows(rows):
         else:
             for column in ("PLANNED_DATE", "ROUTE", "DELIVERY_PRIORITY", "STORAGE", "OWNER_NAME"):
                 if str(grouped[key].get(column, "")) != str(row.get(column, "")):
+                    # Si una combinación contiene Venom y otra asignación, el
+                    # Bulk no puede duplicar origen-destino-SKU. Se conserva
+                    # una sola línea y Venom manda la fecha (+4 días).
+                    if column == "PLANNED_DATE" and (
+                        "VENOM" in str(grouped[key].get("PLANNING_REASON", "")).upper()
+                        or "VENOM" in str(row.get("PLANNING_REASON", "")).upper()
+                    ):
+                        if "VENOM" in str(row.get("PLANNING_REASON", "")).upper():
+                            grouped[key][column] = row.get(column, "")
+                        continue
                     raise ValueError(f"Bulk incompatible en {key}: {column}")
             grouped[key]["QUANTITY"] += row["QUANTITY"]
     return list(grouped.values())

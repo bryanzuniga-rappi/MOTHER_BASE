@@ -3152,6 +3152,13 @@ def consolidate_bulk_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         for column in ("PLANNED_DATE", "ROUTE", "DELIVERY_PRIORITY", "STORAGE", "OWNER_NAME"):
             if str(existing.get(column, "")) != str(row.get(column, "")):
+                if column == "PLANNED_DATE" and (
+                    "VENOM" in str(existing.get(PLANNING_REASON_COLUMN, "")).upper()
+                    or "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper()
+                ):
+                    if "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper():
+                        existing[column] = row.get(column, "")
+                    continue
                 raise ValueError(f"Bulk incompatible en {key}: {column}")
         reasons = {
             reason for item in (existing, row)
@@ -3159,6 +3166,69 @@ def consolidate_bulk_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         existing[PLANNING_REASON_COLUMN] = " + ".join(sorted(reasons))
     return [grouped[key] for key in sorted(grouped)]
+
+
+MAX_BULK_ROWS_PER_FILE = 10_000
+
+
+def split_bulk_csvs_by_destination(
+    local_files: list[Path],
+    max_rows: int = MAX_BULK_ROWS_PER_FILE,
+) -> list[Path]:
+    """Parte Bulks grandes sin dividir nunca las líneas de una tienda destino.
+
+    Los renglones ya vienen consolidados y ordenados por destino. Aun así, se
+    reagrupan explícitamente para que la regla sea segura si cambia el orden de
+    salida. Una tienda con más de ``max_rows`` queda íntegra en su propio
+    archivo: conservar el destino completo prevalece sobre el límite.
+    """
+    if max_rows <= 0:
+        raise ValueError("max_rows debe ser mayor que cero.")
+
+    bulk_pattern = re.compile(r"BulkCD_(\d+)(?:_(.+))?\.csv", re.IGNORECASE)
+    output_files: list[Path] = []
+    for path in local_files:
+        match = bulk_pattern.fullmatch(path.name)
+        if match is None:
+            output_files.append(path)
+            continue
+
+        with path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            headers = list(reader.fieldnames or [])
+            rows = list(reader)
+        if not rows or len(rows) <= max_rows:
+            output_files.append(path)
+            continue
+
+        by_destination: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            destination = str(row.get("WAREHOUSE_DESTINATION", "")).strip()
+            by_destination.setdefault(destination, []).append(row)
+
+        chunks: list[list[dict[str, Any]]] = []
+        current: list[dict[str, Any]] = []
+        for destination_rows in by_destination.values():
+            if current and len(current) + len(destination_rows) > max_rows:
+                chunks.append(current)
+                current = []
+            current.extend(destination_rows)
+        if current:
+            chunks.append(current)
+
+        stem = path.stem
+        for index, chunk in enumerate(chunks, start=1):
+            chunk_path = path if index == 1 else path.with_name(f"{stem}_{index}.csv")
+            engine.write_csv(chunk_path, chunk, headers)
+            output_files.append(chunk_path)
+        if len(chunks) > 1:
+            # El primer segmento conserva el nombre base para no romper los
+            # consumidores que esperan BulkCD_<origen>.csv.
+            print(
+                f"Bulk {path.name}: {len(rows):,} líneas divididas en "
+                f"{len(chunks):,} archivos por WAREHOUSE_DESTINATION."
+            )
+    return output_files
 
 
 
@@ -8600,6 +8670,9 @@ def execute_planning(
             run_date,
             config.default_m3_per_unit,
         )
+        # Insumos se anexan después de la escritura inicial; por eso la
+        # partición definitiva ocurre aquí, cuando cada Bulk ya está completo.
+        local_files = split_bulk_csvs_by_destination(local_files)
 
         status_counts = Counter(
             row["TIPO_DE_CORTE"] for row in result.base_rows

@@ -2,6 +2,7 @@
 
 from datetime import date
 from pathlib import Path
+import csv
 
 import openpyxl
 
@@ -114,6 +115,55 @@ def test_operational_bulk_rows_have_name_volume_and_text_planned_date():
     assert rows[0]["PLANNED_DATE"] == "30-11-2026"
     assert rows[1]["STORAGE"] == "Refrigerated"
     assert rows[1]["PLANNED_DATE"] == "01-12-2026"
+
+
+def test_venom_bulk_rows_always_use_run_date_plus_four():
+    catalogs = make_catalogs(
+        stores={
+            444: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "O444"},
+            100: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "Tienda prueba"},
+        },
+        storage={10: "Freezer"},
+    )
+    rows = [{
+        "WAREHOUSE_SOURCE": 444,
+        "WAREHOUSE_DESTINATION": 100,
+        "RETAIL_ID": 10,
+        "QUANTITY": 1,
+        "PLANNING_REASON": "VENOM · DDMRP",
+    }]
+
+    engine.enrich_operational_bulk_rows(rows, catalogs, date(2026, 11, 29))
+
+    assert rows[0]["PLANNED_DATE"] == "03-12-2026"
+
+
+def test_bulk_split_keeps_each_destination_whole(tmp_path):
+    bulk = tmp_path / "BulkCD_831.csv"
+    headers = ["WAREHOUSE_SOURCE", "WAREHOUSE_DESTINATION", "RETAIL_ID"]
+    rows = [
+        {"WAREHOUSE_SOURCE": "831", "WAREHOUSE_DESTINATION": "10", "RETAIL_ID": str(i)}
+        for i in range(6_000)
+    ] + [
+        {"WAREHOUSE_SOURCE": "831", "WAREHOUSE_DESTINATION": "20", "RETAIL_ID": str(i)}
+        for i in range(3_972)
+    ] + [
+        {"WAREHOUSE_SOURCE": "831", "WAREHOUSE_DESTINATION": "30", "RETAIL_ID": str(i)}
+        for i in range(3_451)
+    ]
+    engine.write_csv(bulk, rows, headers)
+
+    paths = les_enfants_terribles.split_bulk_csvs_by_destination([bulk])
+
+    assert [path.name for path in paths] == ["BulkCD_831.csv", "BulkCD_831_2.csv"]
+    with paths[0].open(newline="", encoding="utf-8-sig") as handle:
+        first = list(csv.DictReader(handle))
+    with paths[1].open(newline="", encoding="utf-8-sig") as handle:
+        second = list(csv.DictReader(handle))
+    assert len(first) == 9_972
+    assert len(second) == 3_451
+    assert {row["WAREHOUSE_DESTINATION"] for row in first} == {"10", "20"}
+    assert {row["WAREHOUSE_DESTINATION"] for row in second} == {"30"}
 
 
 def test_local_cedis_are_hard_limited_to_their_operational_city():
