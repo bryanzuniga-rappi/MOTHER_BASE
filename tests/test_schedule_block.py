@@ -1,5 +1,6 @@
 """Pruebas del toggle 'Bloquear envíos fuera de frecuencia' (SCHEDULE)."""
 
+from datetime import date
 from pathlib import Path
 
 import openpyxl
@@ -68,6 +69,32 @@ def test_is_schedule_blocked_off_by_default():
     )
     # schedule_block_enabled default es False.
     assert engine.is_schedule_blocked(catalogs, 444, 100) is False
+
+
+def test_operational_bulk_rows_have_name_volume_and_text_planned_date():
+    catalogs = make_catalogs(
+        volume_m3={10: 0.25, 11: 0.5},
+        storage={10: "Freezer", 11: "Refrigerated"},
+        stores={
+            444: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "O444"},
+            831: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "O831"},
+            856: {"city": "MTY", "city_norm": "MTY", "warehouse_name": "O856"},
+            100: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "Tienda prueba"},
+        },
+    )
+    rows = [
+        {"WAREHOUSE_SOURCE": 444, "WAREHOUSE_DESTINATION": 100, "RETAIL_ID": 10, "QUANTITY": 8},
+        {"WAREHOUSE_SOURCE": 856, "WAREHOUSE_DESTINATION": 100, "RETAIL_ID": 11, "QUANTITY": 3},
+    ]
+
+    engine.enrich_operational_bulk_rows(rows, catalogs, date(2026, 11, 29))
+
+    assert rows[0]["WAREHOUSE_NAME"] == "Tienda prueba"
+    assert rows[0]["TOTAL_M3"] == 2.0
+    assert rows[0]["STORAGE"] == "Room Temperature"  # 444 siempre ambiente.
+    assert rows[0]["PLANNED_DATE"] == "'30-11-2026"
+    assert rows[1]["STORAGE"] == "Refrigerated"
+    assert rows[1]["PLANNED_DATE"] == "'01-12-2026"
 
 
 def test_local_cedis_are_hard_limited_to_their_operational_city():

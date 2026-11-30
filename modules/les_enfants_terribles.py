@@ -2873,6 +2873,8 @@ def append_insumos_to_bulk_444(
     insumos_rows: list[dict[str, Any]],
     origins: tuple[int, ...],
     include_insumos: bool,
+    run_date: date | None = None,
+    default_m3_per_unit: float = engine.CONFIG.default_m3_per_unit,
 ) -> dict[str, Any]:
     """Anexa insumos limitados por stock ajustado del 444 y por su MOQ."""
     summary = {
@@ -3088,6 +3090,12 @@ def append_insumos_to_bulk_444(
 
     for row in selected:
         row.setdefault("WAREHOUSE_SOURCE", 444)
+    engine.enrich_operational_bulk_rows(
+        selected,
+        catalogs,
+        run_date or datetime.now(ZoneInfo("America/Mexico_City")).date(),
+        default_m3_per_unit,
+    )
     engine.enrich_rows_with_product_info(selected, catalogs)
     engine.write_csv(
         bulk_path,
@@ -8453,6 +8461,12 @@ def execute_planning(
         annotate_base_rows_with_engine(result.base_rows)
         engine.enrich_rows_with_product_info(result.base_rows, catalogs)
         engine.enrich_rows_with_product_info(result.allocation_rows, catalogs)
+        engine.enrich_operational_bulk_rows(
+            result.allocation_rows,
+            catalogs,
+            run_date,
+            config.default_m3_per_unit,
+        )
         excluded_f9 = {}
         f9_blocked_store_ids = engine_blocked_store_ids - pilot_store_ids
         for instruction in consolidation_summary.get("fountain9_instructions", []):
@@ -8536,6 +8550,8 @@ def execute_planning(
             insumos_rows,
             origins,
             include_insumos,
+            run_date,
+            config.default_m3_per_unit,
         )
 
         status_counts = Counter(

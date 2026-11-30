@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 from zoneinfo import ZoneInfo
@@ -74,9 +74,11 @@ STOCK_INCOMING_COLUMN_ALIASES = ("INCOMING_TR", "INCOMING")
 
 OUTPUT_COLUMNS = [
     "WAREHOUSE_DESTINATION",
+    "WAREHOUSE_NAME",
     "WAREHOUSE_SOURCE",
     "RETAIL_ID",
     "QUANTITY",
+    "TOTAL_M3",
     "PLANNED_DATE",
     "ROUTE",
     "DELIVERY_PRIORITY",
@@ -1259,7 +1261,14 @@ def source_value_category(catalogs: Catalogs, source: int, sku: int) -> str:
 
 
 def source_storage_type(catalogs: Catalogs, source: int, sku: int) -> str:
-    """Resuelve STORAGE por origen cuando el override está habilitado."""
+    """Resuelve STORAGE por origen cuando el override está habilitado.
+
+    444 y 831 son CEDIS de ambiente para fines operativos: cualquier SKU que
+    salga de ellos se publica y agenda como ``Room Temperature``. Esto se
+    evalúa antes de overrides de COPÉRNICO o de catálogo.
+    """
+    if source in {444, 831}:
+        return "Room Temperature"
     copernico_storage = clean_text(
         catalogs.copernico_storage_by_warehouse.get((source, sku))
     )
@@ -2672,6 +2681,60 @@ def enrich_rows_with_product_info(
         row["SWA_POTENTIAL_GAIN_COUNTRY"] = (
             catalogs.swa_potential_gain.get(swa_key, 0.0) if swa_key else 0.0
         )
+
+
+def planned_date_for_storage(storage: Any, run_date: date) -> str:
+    """Fecha de entrega obligatoria para Bulk, serializada como texto Excel.
+
+    Room Temperature = D+1, Refrigerated = D+2 y Freezer = D+3. Cualquier
+    storage vacío/no reconocido se trata conservadoramente como ambiente.
+    El apóstrofo inicial es intencional: DispatchTrack debe recibir la fecha
+    como texto ``'DD-MM-YYYY`` y no como fecha serial de Excel.
+    """
+    storage_norm = clean_text(storage).casefold()
+    offset = 3 if "freez" in storage_norm else 2 if "refriger" in storage_norm else 1
+    return "'" + (run_date + timedelta(days=offset)).strftime("%d-%m-%Y")
+
+
+def enrich_operational_bulk_rows(
+    rows: list[dict[str, Any]],
+    catalogs: Catalogs,
+    run_date: date,
+    default_m3_per_unit: float | None = None,
+) -> None:
+    """Completa las columnas operativas requeridas en cada línea de Bulk.
+
+    La fecha, tienda, storage real por origen y volumetría se calculan al final
+    de la corrida para que todos los engines, incluidos los que agregan líneas
+    después de Naked, publiquen exactamente el mismo contrato de salida.
+    """
+    fallback_m3 = (
+        CONFIG.default_m3_per_unit
+        if default_m3_per_unit is None
+        else float(default_m3_per_unit)
+    )
+    for row in rows:
+        source = to_id(row.get("WAREHOUSE_SOURCE"), "Bulk.WAREHOUSE_SOURCE", True)
+        destination = to_id(
+            row.get("WAREHOUSE_DESTINATION"), "Bulk.WAREHOUSE_DESTINATION", True
+        )
+        sku = to_id(row.get("RETAIL_ID"), "Bulk.RETAIL_ID", True)
+        quantity = max(to_float(row.get("QUANTITY"), 0.0), 0.0)
+        store = catalogs.stores.get(destination, {}) if destination is not None else {}
+        storage = (
+            source_storage_type(catalogs, source, sku)
+            if source is not None and sku is not None
+            else clean_text(row.get("STORAGE")) or "Room Temperature"
+        )
+        m3_per_unit = (
+            catalogs.volume_m3.get(sku, fallback_m3)
+            if sku is not None
+            else fallback_m3
+        )
+        row["WAREHOUSE_NAME"] = store.get("warehouse_name", "")
+        row["STORAGE"] = storage
+        row["TOTAL_M3"] = round(quantity * float(m3_per_unit), 6)
+        row["PLANNED_DATE"] = planned_date_for_storage(storage, run_date)
 
 
 def excel_safe(value: Any) -> Any:
