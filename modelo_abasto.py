@@ -687,6 +687,11 @@ class Catalogs:
     schedule_days_by_storage: dict[tuple[int, int, str], frozenset[str]] = field(
         default_factory=dict
     )
+    # Restricción manual temporal de CODEC: {tienda destino -> storages que
+    # no puede recibir}. Aplica a todos los engines.
+    blocked_storages_by_destination: dict[int, frozenset[str]] = field(
+        default_factory=dict
+    )
     # Toggle de CODEC "Bloquear envíos fuera de frecuencia". Apagado por
     # default para no alterar corridas existentes.
     schedule_block_enabled: bool = False
@@ -1825,6 +1830,31 @@ def is_schedule_blocked(
     return catalogs.run_weekday_norm not in allowed_days
 
 
+def is_storage_blocked(
+    catalogs: Catalogs, source: int, destination: int, sku: int | None = None
+) -> bool:
+    """True si CODEC bloqueó el storage real de ese origen para la tienda.
+
+    El storage se resuelve por origen, por lo que respeta los overrides de
+    COPÉRNICO y la regla fija de ambiente para 444/831.
+    """
+    if sku is None:
+        return False
+    blocked = catalogs.blocked_storages_by_destination.get(destination, frozenset())
+    if not blocked:
+        return False
+    return source_storage_type(catalogs, source, sku).casefold() in blocked
+
+
+def is_delivery_blocked(
+    catalogs: Catalogs, source: int, destination: int, sku: int | None = None
+) -> bool:
+    """Restricciones de entrega por frecuencia o storage de tienda."""
+    return is_schedule_blocked(catalogs, source, destination, sku) or is_storage_blocked(
+        catalogs, source, destination, sku
+    )
+
+
 # Etiquetas cortas para el TIPO_DE_CORTE detallado de COPÉRNICO. Deben
 # combinar con las claves de ``Catalogs.copernico_unusable_by_reason``.
 COPERNICO_REASON_LABELS: dict[str, str] = {
@@ -2070,6 +2100,7 @@ def plan_transfers(
         origin_before: dict[int, int] = {}
         regional_blocks: dict[int, bool] = {}
         schedule_blocks: dict[int, bool] = {}
+        storage_blocks: dict[int, bool] = {}
         for source in config.origin_warehouses:
             info = get_stock_info(source, sku)
             origin_info[source] = info
@@ -2082,9 +2113,8 @@ def plan_transfers(
                 city_norm,
                 is_golden,
             )
-            schedule_blocks[source] = is_schedule_blocked(
-                catalogs, source, destination, sku
-            )
+            schedule_blocks[source] = is_schedule_blocked(catalogs, source, destination, sku)
+            storage_blocks[source] = is_storage_blocked(catalogs, source, destination, sku)
 
         allocations: list[tuple[int, int]] = []
         candidate_allocations: list[tuple[int, int]] = []
@@ -2148,7 +2178,7 @@ def plan_transfers(
             capacity_limited = capacity_target < target
             remaining_candidate = capacity_target
             for source in eligible_sources:
-                if regional_blocks[source] or schedule_blocks[source]:
+                if regional_blocks[source] or schedule_blocks[source] or storage_blocks[source]:
                     continue
                 available = stock_remaining[(source, sku)]
                 quantity = min(remaining_candidate, available)
@@ -2198,13 +2228,21 @@ def plan_transfers(
                 origin_before[source]
                 for source in eligible_sources
                 if schedule_blocks[source] and not regional_blocks[source]
+                and not storage_blocks[source]
+            )
+            storage_blocked_stock = sum(
+                origin_before[source]
+                for source in eligible_sources
+                if storage_blocks[source] and not regional_blocks[source]
             )
             # Unidades excluidas por COPÉRNICO (ubicación no usable, LOST,
             # etc.) en orígenes que de otra forma serían elegibles.
             copernico_unusable_stock = sum(
                 origin_info[source].get("copernico_unusable", 0)
                 for source in eligible_sources
-                if not regional_blocks[source] and not schedule_blocks[source]
+                if not regional_blocks[source]
+                and not schedule_blocks[source]
+                and not storage_blocks[source]
             )
             copernico_reason = (
                 dominant_copernico_reason(
@@ -2215,6 +2253,7 @@ def plan_transfers(
                         for source in eligible_sources
                         if not regional_blocks[source]
                         and not schedule_blocks[source]
+                        and not storage_blocks[source]
                     ),
                 )
                 if copernico_unusable_stock > 0
@@ -2258,6 +2297,12 @@ def plan_transfers(
                     f"un origen sin envío programado hoy ({WEEKDAY_DISPLAY_NAMES.get(catalogs.run_weekday_norm, catalogs.run_weekday_norm)}) "
                     "según SCHEDULE"
                 )
+            elif assigned > 0 and storage_blocked_stock > 0:
+                tipo_corte = "OK PARCIAL - BLOQUEO POR STORAGE"
+                detalle_motivo = (
+                    f"Asignadas {assigned} de {target}; parte del stock quedó "
+                    "bloqueada por la restricción de storage de CODEC"
+                )
             elif assigned > 0 and copernico_unusable_stock > 0:
                 tipo_corte = f"OK PARCIAL - CORTE POR COPÉRNICO{copernico_tipo_suffix}"
                 detalle_motivo = (
@@ -2285,6 +2330,12 @@ def plan_transfers(
                     "El stock disponible está en un origen sin envío programado "
                     f"hoy ({WEEKDAY_DISPLAY_NAMES.get(catalogs.run_weekday_norm, catalogs.run_weekday_norm)}) "
                     "según SCHEDULE"
+                )
+            elif storage_blocked_stock > 0:
+                tipo_corte = "BLOQUEO POR STORAGE"
+                detalle_motivo = (
+                    "El storage de los orígenes disponibles está bloqueado para "
+                    "esta tienda desde CODEC"
                 )
             elif copernico_unusable_stock > 0:
                 tipo_corte = f"CORTE POR COPÉRNICO{copernico_tipo_suffix}"
@@ -2406,6 +2457,7 @@ def plan_transfers(
                     f"STOCK_ANTES_{source}": origin_before[source],
                     f"BLOQUEO_REGIONAL_{source}": regional_blocks[source],
                     f"BLOQUEO_FRECUENCIA_{source}": schedule_blocks[source],
+                    f"BLOQUEO_STORAGE_{source}": storage_blocks[source],
                     f"VALUE_{source}": source_value_category(catalogs, source, sku),
                     f"STORAGE_{source}": source_storage_type(catalogs, source, sku),
                     f"ASIGNADO_{source}": assigned_by_origin[source],
@@ -2446,6 +2498,7 @@ def plan_transfers(
         second_pass_before: dict[int, int] = {}
         second_pass_blocks: dict[int, bool] = {}
         second_pass_schedule_blocks: dict[int, bool] = {}
+        second_pass_storage_blocks: dict[int, bool] = {}
         candidates: list[tuple[int, int]] = []
         remaining = second_pass_target
         for source in config.origin_warehouses:
@@ -2459,9 +2512,11 @@ def plan_transfers(
                 row["ES_GOLDEN"],
             )
             schedule_blocked = is_schedule_blocked(catalogs, source, destination, sku)
+            storage_blocked = is_storage_blocked(catalogs, source, destination, sku)
             second_pass_blocks[source] = blocked
             second_pass_schedule_blocks[source] = schedule_blocked
-            if blocked or schedule_blocked:
+            second_pass_storage_blocks[source] = storage_blocked
+            if blocked or schedule_blocked or storage_blocked:
                 continue
             quantity = min(remaining, stock_remaining[(source, sku)])
             if quantity > 0:
@@ -2514,12 +2569,21 @@ def plan_transfers(
         schedule_blocked_stock = sum(
             second_pass_before[source]
             for source in config.origin_warehouses
-            if second_pass_schedule_blocks[source] and not second_pass_blocks[source]
+            if second_pass_schedule_blocks[source]
+            and not second_pass_blocks[source]
+            and not second_pass_storage_blocks[source]
+        )
+        storage_blocked_stock = sum(
+            second_pass_before[source]
+            for source in config.origin_warehouses
+            if second_pass_storage_blocks[source] and not second_pass_blocks[source]
         )
         copernico_unusable_stock = sum(
             source_stock_components(catalogs, source, sku)["copernico_unusable"]
             for source in config.origin_warehouses
-            if not second_pass_blocks[source] and not second_pass_schedule_blocks[source]
+            if not second_pass_blocks[source]
+            and not second_pass_schedule_blocks[source]
+            and not second_pass_storage_blocks[source]
         )
         copernico_reason = (
             dominant_copernico_reason(
@@ -2530,6 +2594,7 @@ def plan_transfers(
                     for source in config.origin_warehouses
                     if not second_pass_blocks[source]
                     and not second_pass_schedule_blocks[source]
+                    and not second_pass_storage_blocks[source]
                 ),
             )
             if copernico_unusable_stock > 0
@@ -2558,6 +2623,12 @@ def plan_transfers(
             detalle_motivo = (
                 f"Segunda pasada: asignadas {assigned} de {target}; parte del "
                 "stock está en un origen sin envío programado hoy según SCHEDULE"
+            )
+        elif storage_blocked_stock > 0:
+            tipo_corte = "OK PARCIAL - BLOQUEO POR STORAGE"
+            detalle_motivo = (
+                f"Segunda pasada: asignadas {assigned} de {target}; parte del "
+                "stock está bloqueada por la restricción de storage de CODEC"
             )
         elif copernico_unusable_stock > 0:
             tipo_corte = (

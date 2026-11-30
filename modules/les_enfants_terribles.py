@@ -488,6 +488,8 @@ BREAKDOWN_ORDER = (
     "OK PARCIAL - CORTE POR BLOQUEO REGIONAL",
     "CORTE POR FRECUENCIA DE ENVÍO",
     "OK PARCIAL - CORTE POR FRECUENCIA DE ENVÍO",
+    "CORTE POR RESTRICCIÓN DE STORAGE",
+    "OK PARCIAL - CORTE POR RESTRICCIÓN DE STORAGE",
     "CORTE POR COPÉRNICO",
     "OK PARCIAL - CORTE POR COPÉRNICO",
     "CORTE POR COPÉRNICO LOST",
@@ -2629,7 +2631,7 @@ def _diagnose_uncovered_bucket_reason(
         ):
             per_origin_reasons.append(f"{source}: BLOQUEO REGIONAL")
             continue
-        if engine.is_schedule_blocked(catalogs, source, destination, sku):
+        if engine.is_delivery_blocked(catalogs, source, destination, sku):
             per_origin_reasons.append(f"{source}: BLOQUEO POR FRECUENCIA")
             continue
         if (destination, sku) in catalogs.route_cost_blocks:
@@ -2948,7 +2950,7 @@ def append_insumos_to_bulk_444(
         ):
             summary["lines_blocked_regional"] += 1
             continue
-        if engine.is_schedule_blocked(catalogs, 444, destination, sku):
+        if engine.is_delivery_blocked(catalogs, 444, destination, sku):
             summary["lines_blocked_schedule"] += 1
             continue
         selected_requested.append(row)
@@ -5085,6 +5087,10 @@ def apply_reporting_labels(result) -> None:
             "OK PARCIAL - BLOQUEO POR FRECUENCIA": (
                 "OK PARCIAL - CORTE POR FRECUENCIA DE ENVÍO"
             ),
+            "BLOQUEO POR STORAGE": "CORTE POR RESTRICCIÓN DE STORAGE",
+            "OK PARCIAL - BLOQUEO POR STORAGE": (
+                "OK PARCIAL - CORTE POR RESTRICCIÓN DE STORAGE"
+            ),
         }
         current_cut = row.get("TIPO_DE_CORTE")
         if current_cut == "OK":
@@ -6166,7 +6172,7 @@ def apply_avl_fill(
                 city_norm,
                 is_golden,
             )
-            schedule_block = engine.is_schedule_blocked(catalogs, source, destination, sku)
+            schedule_block = engine.is_delivery_blocked(catalogs, source, destination, sku)
             regional_blocks[source] = regional_block
             schedule_blocks[source] = schedule_block
             if regional_block or schedule_block:
@@ -6192,7 +6198,7 @@ def apply_avl_fill(
                 city_norm,
                 is_golden,
             )
-            schedule_blocks[source] = engine.is_schedule_blocked(
+            schedule_blocks[source] = engine.is_delivery_blocked(
                 catalogs, source, destination, sku
             )
 
@@ -7203,6 +7209,7 @@ def execute_planning(
     max_tasks: int,
     run_date,
     blocked_cities: tuple[str, ...] = (),
+    blocked_storages_by_store: dict[int, Iterable[str]] | None = None,
     include_insumos: bool = True,
     include_avl_fill: bool = False,
     avl_doh: float = 3.0,
@@ -7374,6 +7381,30 @@ def execute_planning(
             apply_origin_storage_override
         )
         catalogs.schedule_block_enabled = bool(block_off_schedule_shipments)
+        catalogs.blocked_storages_by_destination = {
+            int(destination): frozenset(
+                engine.clean_text(storage).casefold()
+                for storage in storages
+                if engine.clean_text(storage)
+            )
+            for destination, storages in (blocked_storages_by_store or {}).items()
+            if storages
+        }
+        if catalogs.blocked_storages_by_destination:
+            blocked_store_count = len(catalogs.blocked_storages_by_destination)
+            blocked_storage_names = sorted(
+                {
+                    storage.title()
+                    for storages in catalogs.blocked_storages_by_destination.values()
+                    for storage in storages
+                }
+            )
+            catalogs.warnings.append(
+                "Bloqueo de storage CODEC activo para "
+                f"{blocked_store_count:,} tienda(s): "
+                + ", ".join(blocked_storage_names)
+                + "."
+            )
         catalogs.regional_block_enabled = bool(enable_regional_block_rule)
         if not catalogs.regional_block_enabled:
             catalogs.warnings.append(
@@ -12114,6 +12145,51 @@ def render() -> None:
             )
             st.warning(f"Se bloqueará completamente: {selected_names}")
 
+        with st.expander("Bloquear storages por tienda (opcional)"):
+            st.caption(
+                "Impide que cualquier engine envíe los storages elegidos a las "
+                "tiendas seleccionadas. No bloquea otros storages de esas tiendas."
+            )
+            storage_block_left, storage_block_right = st.columns(2)
+            with storage_block_left:
+                selected_storage_block_stores = st.multiselect(
+                    "Tiendas con restricción temporal",
+                    options=list(store_labels),
+                    default=[],
+                    format_func=lambda warehouse: store_labels.get(
+                        warehouse, str(warehouse)
+                    ),
+                    key="mb_storage_block_stores",
+                )
+            with storage_block_right:
+                selected_blocked_storages = st.multiselect(
+                    "Storages que no pueden recibir",
+                    options=["Room Temperature", "Refrigerated", "Freezer"],
+                    default=[],
+                    key="mb_blocked_storages",
+                )
+            if selected_storage_block_stores and selected_blocked_storages:
+                st.warning(
+                    "No se enviará "
+                    + ", ".join(selected_blocked_storages)
+                    + " a "
+                    + ", ".join(
+                        store_labels.get(store, str(store))
+                        for store in selected_storage_block_stores
+                    )
+                    + "."
+                )
+            elif selected_storage_block_stores or selected_blocked_storages:
+                st.info("Selecciona al menos una tienda y un storage para activar el bloqueo.")
+        blocked_storages_by_store = (
+            {
+                int(store): tuple(selected_blocked_storages)
+                for store in selected_storage_block_stores
+            }
+            if selected_storage_block_stores and selected_blocked_storages
+            else {}
+        )
+
         minimum_positive_quantity = st.number_input(
             "Mínimo de unidades a enviar (cuando sí se manda algo)",
             min_value=1,
@@ -13296,6 +13372,7 @@ def render() -> None:
                     max_tasks=int(max_tasks),
                     run_date=run_date,
                     blocked_cities=tuple(selected_blocked_cities),
+                    blocked_storages_by_store=blocked_storages_by_store,
                     include_insumos=include_insumos,
                     include_avl_fill=include_avl_fill,
                     avl_doh=float(avl_doh),

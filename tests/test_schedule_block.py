@@ -71,6 +71,25 @@ def test_is_schedule_blocked_off_by_default():
     assert engine.is_schedule_blocked(catalogs, 444, 100) is False
 
 
+def test_storage_block_is_per_store_and_uses_storage_of_actual_source():
+    catalogs = make_catalogs(
+        storage={10: "Refrigerated"},
+        blocked_storages_by_destination={100: frozenset({"refrigerated"})},
+        stores={
+            444: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "O444"},
+            856: {"city": "MTY", "city_norm": "MTY", "warehouse_name": "O856"},
+            100: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "STORE"},
+            101: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "OTHER"},
+        },
+    )
+
+    assert engine.is_storage_blocked(catalogs, 856, 100, 10) is True
+    assert engine.is_delivery_blocked(catalogs, 856, 100, 10) is True
+    assert engine.is_storage_blocked(catalogs, 856, 101, 10) is False
+    # 444 se fuerza a ambiente aunque el SKU sea refrigerado en DATA.
+    assert engine.is_storage_blocked(catalogs, 444, 100, 10) is False
+
+
 def test_operational_bulk_rows_have_name_volume_and_text_planned_date():
     catalogs = make_catalogs(
         volume_m3={10: 0.25, 11: 0.5},
