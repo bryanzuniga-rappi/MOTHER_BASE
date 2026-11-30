@@ -25,6 +25,7 @@ import unicodedata
 
 import openpyxl
 import xlsxwriter
+from modules.compact_rows import CompactRow
 
 
 @dataclass
@@ -64,6 +65,8 @@ def compact_report_keys(row: dict[str, Any]) -> dict[str, Any]:
     cada caso. Con 200k filas esto puede costar cientos de MiB innecesarios.
     Sólo se internan nombres de columnas, nunca SKUs, textos o datos del usuario.
     """
+    if isinstance(row, CompactRow):
+        return row
     shared = {sys.intern(key) if isinstance(key, str) else key: value for key, value in row.items()}
     row.clear()
     row.update(shared)
@@ -1953,7 +1956,7 @@ def plan_transfers(
         is_golden = priority_profile["is_golden"]
         is_anchor = priority_profile["is_anchor"]
         is_kvi = priority_profile["is_kvi"]
-        enriched = dict(row)
+        enriched = CompactRow(row)
         enriched.update(
             {
                 "CITY": city,
@@ -1999,6 +2002,7 @@ def plan_transfers(
     prioritize_swa_for_task_cut = (
         existing_tasks + len(potential_task_cases) > config.max_tasks
     )
+    del potential_task_cases
     task_swa_warning = (
         "Límite de tareas potencialmente restrictivo: la asignación base "
         "se ordenó por SWA potencial descendente antes de aplicar el corte."
@@ -2112,6 +2116,9 @@ def plan_transfers(
     deferred_stock_rows: list[tuple[dict[str, Any], dict[str, Any]]] = []
 
     for planning_order, row in enumerate(prepared, start=1):
+        # Sorting is finished. The current row (and any deferred row) retains
+        # its own reference; do not keep all enriched rows alive until export.
+        prepared[planning_order - 1] = None
         destination = row["WAREHOUSE_DESTINATION"]
         sku = row["RETAIL_ID"]
         target = row["CANTIDAD_OBJETIVO"]
@@ -2419,7 +2426,7 @@ def plan_transfers(
         if "CAPACIDAD DE TIENDA" in tipo_corte:
             passes_capacity = False
 
-        report_row: dict[str, Any] = {
+        report_row: dict[str, Any] = CompactRow({
             "ORDEN_PLANIFICACION": planning_order,
             "FILA_INPUT": row["INPUT_ROW"],
             "FILAS_INPUT_CONSOLIDADAS": row.get("INPUT_ROWS_MERGED", str(row["INPUT_ROW"])),
@@ -2473,7 +2480,7 @@ def plan_transfers(
             "VALUE": allocation_value_summary(catalogs, allocations, sku),
             "TIPO_DE_CORTE": tipo_corte,
             "DETALLE_MOTIVO": detalle_motivo,
-        }
+        })
 
         for source in config.origin_warehouses:
             info = origin_info[source]

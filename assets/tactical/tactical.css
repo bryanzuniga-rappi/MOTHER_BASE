@@ -1,0 +1,47 @@
+/* Original UI geometry, order, fonts and controls. Only colors + hero artwork. */
+:root {
+  --ink:#101713; --paper:#e9e5d8; --acid:#d4ef67; --coral:#edd3c7;
+  --blue:#3e4c3b; --orange:#c6ad68; --white:#f6f3e9; --muted:#515b4e;
+  --yellow:#dfdf9a; --violet:#66745a; --pink:#a2ae89;
+}
+html,body,#root,.stApp,[data-testid="stApp"],[data-testid="stAppViewContainer"],
+[data-testid="stMain"],section.main,.main {
+  background-color:var(--paper)!important;color:var(--ink)!important;
+}
+html,body,[class*="css"] {color:var(--ink)!important;}
+.source-card.ok {background:#dce4c5!important;}
+.source-card.error {background:#edd3c7!important;}
+.source-card-meta {color:#303b2c!important;}
+.database-status.review {background:#edd3c7!important;border-color:#c86449!important;}
+.database-status.online {background:#d4ef67!important;}
+.kpi-card.purple,.kpi-card.violet {background:#66745a!important;color:#fffdf7!important;}
+.kpi-card.pink {background:#a2ae89!important;color:#101713!important;}
+.kpi-card.yellow {background:#dfdf9a!important;}
+.engine-panel.otacon,.engine-panel.venom {background:#66745a!important;color:#fffdf7!important;}
+.engine-panel.liquid {background:#a2ae89!important;}
+.engine-panel.shalashaska {background:#c6ad68!important;}
+.engine-panel.solidus {background:#3e4c3b!important;color:#fffdf7!important;}
+[data-baseweb="tag"] {background:#3e4c3b!important;color:#fffdf7!important;}
+[data-baseweb="tag"] span {color:inherit!important;}
+[data-testid="stVerticalBlockBorderWrapper"], [data-testid="stForm"], [data-testid="stExpander"],
+.st-key-mission_control_shared, .st-key-mission_control_shared > div,
+.st-key-mission_control_shared [data-testid="stVerticalBlock"],
+[class*="st-key-engine_"][class*="_module"],
+[data-testid="stVerticalBlockBorderWrapper"]:has(.mission-control-marker),
+[data-testid="stVerticalBlockBorderWrapper"]:has(.mission-control-marker) [data-testid="stVerticalBlock"] {
+  background-color:var(--white)!important;
+}
+[data-testid="stFileUploaderDropzone"], [data-baseweb="select"] > div,
+[data-baseweb="input"] > div, [data-testid="stNumberInput"] input, textarea {
+  background-color:var(--white)!important;color:var(--ink)!important;
+}
+/* Paint within the existing rectangle. The asset never participates in layout. */
+.hero {background-color:#101713!important;}
+.hero h1,.hero p {color:#f6f3e9!important;}
+.hero::before {
+  content:"";position:absolute;top:0;bottom:0;right:0;width:56%;
+  background:url("data:image/svg+xml;base64,__OUTER_HEAVEN_SVG__") right center/contain no-repeat;
+  opacity:.48;pointer-events:none;
+}
+.hero>h1,.hero>p,.hero>.hero-kicker {position:relative;z-index:1;}
+@media(max-width:700px) {.hero::before {width:75%;opacity:.2;}}

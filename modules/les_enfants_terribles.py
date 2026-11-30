@@ -50,6 +50,7 @@ from reportlab.platypus import (
 )
 
 import modelo_abasto as engine
+from modules.compact_rows import CompactRow, ReferencePool
 from modules.planning_runtime import (
     BoundedRunLog, deferred_download, phase, serialized_planning, set_workspace,
 )
@@ -548,7 +549,7 @@ PLANNING_REASON_COLUMN = "PLANNING_REASON"
 
 # Sello de versión (resultados, advertencias y run['build']). Subir en cada
 # entrega.
-APP_BUILD = "2026-11-30 · lit-memory-hotfix-v3"
+APP_BUILD = "2026-11-30 · lit-compact-memory-v4"
 
 # REGLA_DEMANDA de filas de cobertura, nunca de la necesidad original de
 # Fountain9; 'Requerido' las excluye.
@@ -1695,6 +1696,7 @@ def consolidate_plan_files(
         raise ValueError("Debes cargar al menos un archivo de planeación.")
 
     numeric_columns = list(INPUT_PLAN_COLUMNS)
+    reference_pool = ReferencePool()
     consolidated: dict[tuple[int, int], dict[str, Any]] = {}
     source_row_count = 0
     source_counts: Counter[str] = Counter()
@@ -1831,20 +1833,20 @@ def consolidate_plan_files(
                 )
                 key = (destination, sku)
                 if key not in consolidated:
-                    consolidated[key] = {
+                    consolidated[key] = CompactRow({
                         "WAREHOUSE_DESTINATION": destination,
                         "RETAIL_ID": sku,
                         "PREDICTED_DEMAND": 0.0,
                         "PREDICTED_OPENING_INVENTORY": 0.0,
                         "ROQ_INPUT": 0.0,
                         "NET_INTER_STORE_TRANSFERS": 0.0,
-                        "SOURCE_FILES": set(),
+                        "SOURCE_FILES": frozenset(),
                         "SOURCE_ROWS": 0,
                         # None = la columna nunca estuvo presente para esta
                         # llave en ningún archivo; se vuelve número en
                         # cuanto se encuentra al menos una vez.
                         "FOUNTAIN9_ALLOCATION": None,
-                    }
+                    })
                 record = consolidated[key]
                 for column in trace_columns:
                     field = field_lookup.get(engine.normalize_header(column))
@@ -1853,7 +1855,8 @@ def consolidate_plan_files(
                         if engine.clean_text(value):
                             record[column] = min(record.get(column, float("inf")), engine.to_float(value, float("inf")))
                     elif engine.clean_text(value):
-                        record.setdefault("F9_REFERENCE", {}).setdefault(column, set()).add(str(value))
+                        references = record.setdefault("F9_REFERENCE", CompactRow())
+                        references[column] = reference_pool.add(references.get(column, frozenset()), str(value))
                 record["PREDICTED_DEMAND"] += engine.to_float(
                     raw.get(required_lookup["Predicted Demand for selected duration"], "")
                 )
@@ -1907,7 +1910,7 @@ def consolidate_plan_files(
                 record["NET_INTER_STORE_TRANSFERS"] += engine.to_float(
                     raw.get(required_lookup["Net Inter-Store Transfers"], "")
                 )
-                record["SOURCE_FILES"].add(path.name)
+                record["SOURCE_FILES"] = reference_pool.add(record["SOURCE_FILES"], path.name)
                 record["SOURCE_ROWS"] += 1
                 source_row_count += 1
                 source_counts[path.name] += 1
@@ -1959,7 +1962,7 @@ def consolidate_plan_files(
                 "Replenishment Quantity for Plan Duration (MOV)": effective_roq,
                 "Net Inter-Store Transfers": net_transfer,
             })
-            plan_rows.append({
+            plan_rows.append(CompactRow({
                 "INPUT_ROW": input_row,
                 "WAREHOUSE_DESTINATION": destination,
                 "RETAIL_ID": sku,
@@ -1971,7 +1974,7 @@ def consolidate_plan_files(
                 "INPUT_DUPLICATE_COUNT": 1,
                 "INPUT_ROWS_MERGED": str(input_row),
                 "INPUT_DUPLICATE_CONFLICT": False,
-            })
+            }))
 
     unique_count = len(consolidated)
     duplicated_keys = sum(
@@ -2003,16 +2006,16 @@ def consolidate_plan_files(
         # Instrucciones ejecutables de Fountain9. Se conservan separadas de
         # la consolidación tienda-SKU porque Naked necesita respetar origen.
         "fountain9_instructions": [
-            {
+            CompactRow({
                 "WAREHOUSE_SOURCE": source,
                 "WAREHOUSE_DESTINATION": destination,
                 "RETAIL_ID": sku,
                 "QUANTITY": quantity,
-                "REFERENCE": {
+                "REFERENCE": CompactRow({
                     column: " | ".join(sorted(values))
                     for column, values in consolidated[(destination, sku)].get("F9_REFERENCE", {}).items()
-                },
-            }
+                }),
+            })
             for (source, destination, sku), quantity in sorted(
                 fountain9_instructions.items(),
                 key=lambda item: (
@@ -2090,7 +2093,7 @@ def build_naked_fountain9_rows(
         sku = int(instruction["RETAIL_ID"])
         if (destination, sku) not in by_key:
             continue
-        base = dict(by_key[(destination, sku)])
+        base = CompactRow(by_key[(destination, sku)])
         base.update(
             {
                 "FORCED_TARGET": int(instruction["QUANTITY"]),
@@ -2136,7 +2139,7 @@ def build_pilot_fountain9_codec_rows(
     for (destination, sku), quantity in sorted(requested.items()):
         if quantity <= 0:
             continue
-        row = dict(by_key[(destination, sku)])
+        row = CompactRow(by_key[(destination, sku)])
         row.update(
             {
                 "FORCED_TARGET": int(quantity),
@@ -3316,6 +3319,17 @@ def render_database_health(health: dict[str, Any]) -> None:
         )
 
     rows = sort_health_rows_for_display(health["rows"])
+    if not online:
+        st.error(
+            f"Se detectaron {health['error_count']} hojas con problemas. "
+            "Revísalas antes de ejecutar la planeación."
+        )
+    with st.expander(f"Ver las {len(rows)} hojas y su diagnóstico completo"):
+        _render_database_source_cards(rows)
+
+
+def _render_database_source_cards(rows: list[dict[str, Any]]) -> None:
+    """Original source cards, unchanged, grouped in the approved expander."""
     for section in ("INPUTS MANUALES", "ALEPH"):
         section_rows = [row for row in rows if database_section(row["HOJA"]) == section]
         if not section_rows:
@@ -3356,13 +3370,6 @@ def render_database_health(health: dict[str, Any]) -> None:
                 )
                 with column:
                     st.markdown(card_html, unsafe_allow_html=True)
-
-    if not online:
-        st.error(
-            f"Se detectaron {health['error_count']} hojas con problemas. "
-            "Revísalas antes de ejecutar la planeación."
-        )
-
 
 def create_zip(paths: list[Path], destination: Path) -> Path:
     with zipfile.ZipFile(destination, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -7641,6 +7648,7 @@ def execute_planning(
                     f"{pilot_insumos_count:,} líneas de INSUMOS para respetar "
                     "el máximo sugerido por Fountain9."
                 )
+        phase("fountain9.consolidate.start", guard=True)
         plan_path, consolidated_input, consolidation_summary = (
             consolidate_plan_files(
                 plan_paths,
@@ -7663,6 +7671,7 @@ def execute_planning(
             consolidated_input,
             consolidation_summary,
         )
+        phase("fountain9.consolidate.done", input_pairs=len(consolidated_input), normalized_rows=len(plan_read.rows))
         outlier_summary = engine.detect_fountain9_store_outliers(
             consolidated_input,
             catalogs,
@@ -7894,6 +7903,9 @@ def execute_planning(
             )
 
         naked_executed: dict[tuple[int, int], int] = defaultdict(int)
+        # Their values are now represented in the Naked result/audit; these
+        # temporary request queues are never consulted by later engines.
+        del naked_rows, pilot_fountain9_rows, non_pilot_plan_rows
         for allocation in naked_result.allocation_rows:
             naked_executed[(
                 int(allocation["WAREHOUSE_DESTINATION"]),
@@ -7942,9 +7954,11 @@ def execute_planning(
         result = engine.plan_transfers(
             engine_plan_rows, catalogs, config, initial_result=naked_result
         )
-        for allocation in result.allocation_rows[len(naked_result.allocation_rows):]:
+        naked_allocation_count = len(naked_result.allocation_rows)
+        for allocation in result.allocation_rows[naked_allocation_count:]:
             allocation[PLANNING_REASON_COLUMN] = PLANNING_REASON_OTACON
         phase("engine.otacon.done", tasks=result.tasks_used, base_rows=len(result.base_rows))
+        del naked_result
         result.warnings.extend(plan_read.warnings)
         fountain_recommended_keys = {
             (row["WAREHOUSE_DESTINATION"], row["RETAIL_ID"])
@@ -8377,7 +8391,7 @@ def execute_planning(
         # pasada DOI Fountain9 con sourcing CODEC.
         pilot_extra_allocations = [
             allocation
-            for allocation in result.allocation_rows[len(naked_result.allocation_rows):]
+            for allocation in result.allocation_rows[naked_allocation_count:]
             if allocation["WAREHOUSE_DESTINATION"] in pilot_store_ids
         ]
         if pilot_extra_allocations:
@@ -8660,8 +8674,8 @@ def execute_planning(
             "city": len(blocked_plan_rows), "sku": len(excluded_plan_rows),
         }
         consolidation_summary.pop("fountain9_instructions", None)
-        del fountain9_instructions, naked_rows, pilot_fountain9_rows, non_pilot_plan_rows
-        del naked_result, engine_plan_rows, daily_plan_rows, active_plan_rows, plan_read
+        del fountain9_instructions
+        del engine_plan_rows, daily_plan_rows, active_plan_rows, plan_read
         del rows_after_manual_stores, rows_after_closed_stores
         del closed_plan_rows, manually_excluded_plan_rows, blocked_plan_rows, excluded_plan_rows
         gc.collect()
@@ -13661,9 +13675,16 @@ def render() -> None:
             st.error(f"No se pudo completar la planeación: {exc}")
             if st.session_state.get("last_run"):
                 st.info("La última planeación exitosa sigue disponible para descargar.")
-            st.info(
-                "Revisa el CSV, el panel de estado y que los warehouses origen existan en TIENDA."
-            )
+            if isinstance(exc, MemoryError) or "Memoria insuficiente" in str(exc):
+                st.info(
+                    "La corrida se detuvo por falta de memoria del servidor; "
+                    "este mensaje no implica un error del CSV. Revisa las últimas "
+                    "etapas LIT en Manage app → Logs y conserva sus mediciones."
+                )
+            else:
+                st.info(
+                    "Revisa el CSV, el panel de estado y que los warehouses origen existan en TIENDA."
+                )
 
     last_run = st.session_state.get("last_run")
     if last_run and Path(last_run["zip"]).exists():

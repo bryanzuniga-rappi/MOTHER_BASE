@@ -6,6 +6,7 @@ CSS global y componentes compartidos (tarjeta de acción, sello del sistema).
 from __future__ import annotations
 
 import streamlit as st
+from modules.tactical_theme import tactical_styles
 
 
 def inject_mother_base_theme() -> None:
@@ -306,6 +307,9 @@ def inject_mother_base_theme() -> None:
     )
 
 
+    st.markdown(tactical_styles(), unsafe_allow_html=True)
+
+
 def render_system_stamp(label: str) -> None:
     st.markdown(
         f'<span class="mb-kicker">{label}</span><div class="mb-scanline"></div>',
@@ -327,15 +331,15 @@ def render_action_card(
 ) -> bool:
     """Renderiza una tarjeta completa como botón nativo de Streamlit."""
     tone_colors = {
-        "acid": ("#d9ff3f", "#111111"),
-        "coral": ("#ff5a47", "#111111"),
-        "blue": ("#5e7cff", "#fffdf7"),
-        "orange": ("#ffb000", "#111111"),
-        "purple": ("#8a3ffc", "#fffdf7"),
-        "yellow": ("#fff000", "#111111"),
-        "violet": ("#bd00ff", "#fffdf7"),
-        "pink": ("#ff007f", "#fffdf7"),
-        "white": ("#fffdf7", "#111111"),
+        "acid": ("var(--acid)", "var(--ink)"),
+        "coral": ("var(--coral)", "var(--ink)"),
+        "blue": ("var(--blue)", "var(--white)"),
+        "orange": ("var(--orange)", "var(--ink)"),
+        "purple": ("#66745a", "#fffdf7"),
+        "yellow": ("var(--yellow)", "var(--ink)"),
+        "violet": ("var(--violet)", "#fffdf7"),
+        "pink": ("var(--pink)", "var(--ink)"),
+        "white": ("var(--white)", "var(--ink)"),
     }
     active_background, active_foreground = tone_colors.get(
         tone, tone_colors["acid"]
