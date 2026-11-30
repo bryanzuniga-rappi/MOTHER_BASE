@@ -2688,12 +2688,12 @@ def planned_date_for_storage(storage: Any, run_date: date) -> str:
 
     Room Temperature = D+1, Refrigerated = D+2 y Freezer = D+3. Cualquier
     storage vacío/no reconocido se trata conservadoramente como ambiente.
-    El apóstrofo inicial es intencional: DispatchTrack debe recibir la fecha
-    como texto ``'DD-MM-YYYY`` y no como fecha serial de Excel.
+    El CSV ya transporta la fecha como texto; no se antepone apóstrofo porque
+    DispatchTrack lo interpreta como un carácter literal e invalida el campo.
     """
     storage_norm = clean_text(storage).casefold()
     offset = 3 if "freez" in storage_norm else 2 if "refriger" in storage_norm else 1
-    return "'" + (run_date + timedelta(days=offset)).strftime("%d-%m-%Y")
+    return (run_date + timedelta(days=offset)).strftime("%d-%m-%Y")
 
 
 def enrich_operational_bulk_rows(

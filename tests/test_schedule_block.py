@@ -92,9 +92,9 @@ def test_operational_bulk_rows_have_name_volume_and_text_planned_date():
     assert rows[0]["WAREHOUSE_NAME"] == "Tienda prueba"
     assert rows[0]["TOTAL_M3"] == 2.0
     assert rows[0]["STORAGE"] == "Room Temperature"  # 444 siempre ambiente.
-    assert rows[0]["PLANNED_DATE"] == "'30-11-2026"
+    assert rows[0]["PLANNED_DATE"] == "30-11-2026"
     assert rows[1]["STORAGE"] == "Refrigerated"
-    assert rows[1]["PLANNED_DATE"] == "'01-12-2026"
+    assert rows[1]["PLANNED_DATE"] == "01-12-2026"
 
 
 def test_local_cedis_are_hard_limited_to_their_operational_city():
