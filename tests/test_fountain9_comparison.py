@@ -223,6 +223,26 @@ def test_swa_not_counted_when_not_a_stockout():
     assert report["mother_base_mismo_alcance"]["swa_ganado"] == 0.0
 
 
+def test_executive_swa_uses_the_full_mother_base_result():
+    """El KPI ejecutivo no debe quedarse limitado al universo que F9 evaluó."""
+    consolidated = dict([_consolidated_record(100, 10, 5.0)])
+    result = SimpleNamespace(allocation_rows=[_alloc_row(100, 10, 5)])
+    catalogs = make_catalogs(
+        stock_base={(100, 10): 0},
+        swa_potential_gain={(100, 10): 1.02},
+    )
+    report = m.build_fountain9_comparison_report(
+        result,
+        catalogs,
+        consolidated,
+        {"swa_ganado": 1.9},
+    )
+
+    assert report["fountain9"]["swa_ganado"] == 1.02
+    assert report["mother_base_global_swa"] == 1.9
+    assert report["swa_incremental_vs_fountain9"] == 0.88
+
+
 # --- lectura opcional de Allocation (DOI Based) en consolidate_plan_files
 
 def _write_plan_csv(path: Path, headers: list[str], rows: list[list]) -> None:

@@ -4247,9 +4247,14 @@ def build_fountain9_comparison_report(
     result,
     catalogs,
     consolidated: dict[tuple[int, int], dict[str, Any]],
+    swa_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compara 'Allocation (DOI Based)' de Fountain9 contra Mother Base en tres
-    bloques: mismo alcance, adicional (fuera del alcance de Fountain9) y total.
+    """Compara la instrucción DOI de Fountain9 con Mother Base.
+
+    Conserva el diagnóstico de universo común, pero expone por separado el
+    resultado ejecutivo de Mother Base sobre *todo* el catálogo. De esta forma
+    no se etiqueta erróneamente como ``total`` a una métrica limitada a las
+    filas que Fountain9 sí entregó en el Bulk.
     """
     universe = [
         (key, record)
@@ -4351,12 +4356,23 @@ def build_fountain9_comparison_report(
         "tareas": mother_base_mismo_alcance["tareas"] + mother_base_adicional["tareas"],
         "swa_ganado": round(mb_swa_ganado_mismo_alcance + mb_swa_ganado_adicional, 4),
     }
+    # La métrica global de Mother Base es exactamente la misma que encabeza el
+    # tablero SWA: todo quiebre del catálogo, sin limitarse a las filas que F9
+    # incluyó en su archivo. Es el resultado real de la corrida.
+    mother_base_global_swa = round(
+        float((swa_report or {}).get("swa_ganado", mother_base_total["swa_ganado"]) or 0.0),
+        4,
+    )
 
     return {
         "enabled": True,
         "universo_total": len(universe),
         "mother_base_adicional": mother_base_adicional,
         "mother_base_total": mother_base_total,
+        "mother_base_global_swa": mother_base_global_swa,
+        "swa_incremental_vs_fountain9": round(
+            mother_base_global_swa - f9_swa_ganado, 4
+        ),
         "fountain9": {
             "productos": len(f9_productos),
             "tiendas": len(f9_tiendas),
@@ -8620,14 +8636,14 @@ def execute_planning(
             result, closed_summary, block_summary
         )
         no_recommendation_rows = build_no_recommendation_breakdown(result)
-        fountain9_comparison = build_fountain9_comparison_report(
-            result, catalogs, consolidated_input
-        )
         # SWA necesita el catálogo completo aunque ningún engine de cobertura
         # esté activo.
         swa_catalog_rows = ensure_catalog_rows()
         swa_report = build_swa_report(
             swa_catalog_rows, catalogs, result, insumos_summary
+        )
+        fountain9_comparison = build_fountain9_comparison_report(
+            result, catalogs, consolidated_input, swa_report
         )
         if sweep_healthy_count:
             status_counts[CATALOG_UNIVERSE_HEALTHY_CUT] += sweep_healthy_count
@@ -10465,6 +10481,48 @@ def render_results(run: dict[str, Any]) -> None:
             f"{city_block['stores']:,} tiendas y "
             f"{city_block['products']:,} productos antes de asignar stock."
         )
+
+    # Orden operativo de salida: primero qué se planeó y qué se cortó, después
+    # el detalle por ciudad/tienda y al final los archivos de descarga.
+    st.markdown('<span class="section-label">BREAKDOWN</span>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div class="report-note">
+            PLANEADO = casos con al menos una unidad, por engine y causal · CORTES = lo no enviado, con motivo · SIN RECOMENDACIÓN = por qué Fountain9 no pidió nada (no es un corte).
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.markdown("##### Efectivamente planeado — por engine y causal")
+    render_capped_dataframe(
+        run.get("planned_by_engine_rows", []),
+        key="planned_by_engine",
+        offer_download=True,
+        file_label="planeado_por_engine",
+    )
+    st.markdown("##### Cortes — todo lo que no se mandó, por motivo")
+    render_capped_dataframe(
+        run.get("cuts_detail_rows", []),
+        key="cuts_detail",
+        offer_download=True,
+        file_label="cortes_por_motivo",
+    )
+    st.markdown("##### Sin recomendación — por qué Fountain9 no pidió nada")
+    st.caption(
+        "Fountain9 no pidió nada porque no detectó necesidad proyectada o porque "
+        "el inventario proyectado ya la cubría. Su SWA potencial es cero por "
+        "definición; si hay déficit, Mother Base lo entrega a los engines."
+    )
+    render_capped_dataframe(
+        run.get("no_recommendation_rows", []),
+        key="no_recommendation_breakdown",
+        offer_download=True,
+        file_label="sin_recomendacion_por_motivo",
+    )
+
+    if run.get("analytics"):
+        render_planning_analytics(run["analytics"], run)
+
     if run.get("simulation"):
         st.markdown(
             '<span class="section-label">DESCARGAR TODO</span>', unsafe_allow_html=True
@@ -10636,60 +10694,6 @@ def render_results(run: dict[str, Any]) -> None:
                         path, f"Descargar {path.name}", f"download_other_{index}"
                     )
 
-    st.markdown('<span class="section-label">BREAKDOWN</span>', unsafe_allow_html=True)
-    st.markdown(
-        """
-        <div class="report-note">
-            PLANEADO = casos con al menos una unidad, por engine y causal · CORTES = lo no enviado, con motivo (COPÉRNICO desglosado) · SIN RECOMENDACIÓN = por qué Fountain9 no pidió nada (no es un corte) · OVERVIEW = planeado + cortes.
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    st.markdown("##### Efectivamente planeado — por engine y causal")
-    planned_by_engine_rows = run.get("planned_by_engine_rows", [])
-    render_capped_dataframe(
-        planned_by_engine_rows,
-        key="planned_by_engine",
-        offer_download=True,
-        file_label="planeado_por_engine",
-    )
-
-    st.markdown("##### Cortes — todo lo que no se mandó, por motivo")
-    cuts_detail_rows = run.get("cuts_detail_rows", [])
-    render_capped_dataframe(
-        cuts_detail_rows,
-        key="cuts_detail",
-        offer_download=True,
-        file_label="cortes_por_motivo",
-    )
-
-    st.markdown("##### Sin recomendación — por qué Fountain9 no pidió nada")
-    st.caption(
-        "Fountain9 no pidió nada para estas tienda-SKU porque no detectó necesidad "
-        "proyectada o porque el inventario proyectado ya la cubría. SWA potencial "
-        "es cero por definición. Si existe un déficit, Mother Base lo entrega a los "
-        "engines; si no se logra cubrir, aparece como un corte real."
-    )
-    no_recommendation_rows = run.get("no_recommendation_rows", [])
-    render_capped_dataframe(
-        no_recommendation_rows,
-        key="no_recommendation_breakdown",
-        offer_download=True,
-        file_label="sin_recomendacion_por_motivo",
-    )
-
-    st.markdown("##### Overview general")
-    breakdown = ordered_breakdown_rows(
-        run["status_counts"], run.get("status_swa")
-    )
-    render_capped_dataframe(
-        breakdown,
-        key="breakdown_overview",
-        offer_download=True,
-        file_label="breakdown_overview",
-    )
-
     audit = run.get("fountain9_audit", [])
     if audit:
         st.markdown("### Auditoría Fountain9 DOI")
@@ -10703,16 +10707,60 @@ def render_results(run: dict[str, Any]) -> None:
             unsafe_allow_html=True,
         )
         st.caption(
-            "Cuánto más cubre Mother Base de lo que Fountain9 evalúa. 'Allocation "
-            "(DOI Based)' es la instrucción ejecutable de Fountain9."
+            "Comparativo ejecutivo de SWA: Fountain9 usa su instrucción "
+            "'Allocation (DOI Based)' y Mother Base usa el resultado completo "
+            "de la corrida sobre el catálogo."
         )
         f9 = fountain9_comparison["fountain9"]
         mb_mismo = fountain9_comparison["mother_base_mismo_alcance"]
         mb_adicional = fountain9_comparison["mother_base_adicional"]
         mb_total = fountain9_comparison["mother_base_total"]
+        mb_global_swa = fountain9_comparison["mother_base_global_swa"]
+        incremental_swa = fountain9_comparison["swa_incremental_vs_fountain9"]
+        improvement_pct = (
+            incremental_swa / f9["swa_ganado"] * 100
+            if f9["swa_ganado"] > 0
+            else None
+        )
+
+        st.markdown("###### Resultado ejecutivo — SWA ganado")
+        render_kpi_cards(
+            [
+                {
+                    "category": "BASELINE · FOUNTAIN9",
+                    "label": "SWA GANADO POR FOUNTAIN9",
+                    "value": f"{f9['swa_ganado']:,.4f}",
+                    "description": "SWA capturado por las asignaciones DOI entregadas por Fountain9.",
+                    "tone": "blue",
+                },
+                {
+                    "category": "RESULTADO · MOTHER BASE",
+                    "label": "SWA GANADO POR MOTHER BASE",
+                    "value": f"{mb_global_swa:,.4f}",
+                    "description": "SWA capturado por la corrida completa, incluidos los engines de cobertura.",
+                    "tone": "acid",
+                },
+                {
+                    "category": "IMPACTO · MOTHER BASE",
+                    "label": "SWA INCREMENTAL VS FOUNTAIN9",
+                    "value": f"{incremental_swa:+,.4f}",
+                    "description": (
+                        f"{improvement_pct:+,.1f}% sobre Fountain9."
+                        if improvement_pct is not None
+                        else "Fountain9 no ganó SWA en esta corrida; el incremento es absoluto."
+                    ),
+                    "tone": "violet" if incremental_swa >= 0 else "coral",
+                },
+            ],
+            columns_count=3,
+        )
+        st.caption(
+            "El titular compara el baseline Fountain9 contra el resultado integral de Mother Base. "
+            "El diagnóstico de abajo conserva el mismo universo para explicar cada diferencia."
+        )
 
         st.markdown(
-            f"###### Cara a cara — mismas "
+            f"###### Diagnóstico comparable — mismas "
             f"{fountain9_comparison['universo_total']:,} tienda-SKU que "
             "Fountain9 sí evaluó"
         )
@@ -10838,7 +10886,7 @@ def render_results(run: dict[str, Any]) -> None:
             columns_count=4,
         )
 
-        st.markdown("###### Mother Base — total real (mismo alcance + adicional)")
+        st.markdown("###### Mother Base — asignación dentro y fuera del alcance de Fountain9")
         render_kpi_cards(
             [
                 {
@@ -10930,9 +10978,6 @@ def render_results(run: dict[str, Any]) -> None:
             "ℹ️ El Bulk de esta corrida no trae 'Allocation (DOI Based)': no hay "
             "con qué comparar."
         )
-
-    if run.get("analytics"):
-        render_planning_analytics(run["analytics"], run)
 
     golden_health_check = run.get("golden_health_check", {})
     if golden_health_check.get("enabled"):
