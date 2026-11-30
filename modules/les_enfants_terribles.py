@@ -10182,26 +10182,56 @@ def render_engine_summary_table(
     )
 
 
+def render_primary_downloads(run: dict[str, Any]) -> None:
+    """Muestra primero los archivos que Operación necesita para ejecutar."""
+    st.markdown('<span class="section-label">DESCARGAS OPERATIVAS</span>', unsafe_allow_html=True)
+    if run.get("simulation"):
+        st.info("MODO SIMULACIÓN: esta corrida no genera ZIP ni Bulk descargables.")
+        return
+
+    zip_path = Path(run["zip"])
+    st.download_button(
+        "Descargar planeación completa (.zip)",
+        data=zip_path.read_bytes(),
+        file_name=zip_path.name,
+        mime="application/zip",
+        key="download_zip_primary",
+        use_container_width=True,
+    )
+
+    bulk_pattern = re.compile(r"^BulkCD_(\d+)(?:_(.+))?\.csv$")
+    bulk_paths = sorted(
+        (Path(raw_path) for raw_path in run["files"] if bulk_pattern.match(Path(raw_path).name)),
+        key=lambda path: (
+            int(bulk_pattern.match(path.name).group(1)),
+            bulk_pattern.match(path.name).group(2) or "",
+        ),
+    )
+    if not bulk_paths:
+        st.caption("Esta corrida no generó Bulks por origen.")
+        return
+
+    st.caption(f"Bulk por origen ({len(bulk_paths):,})")
+    columns = st.columns(min(max(len(bulk_paths), 1), 3))
+    for index, path in enumerate(bulk_paths):
+        match = bulk_pattern.match(path.name)
+        origin = match.group(1) if match else ""
+        owner = f" · {match.group(2)}" if match and match.group(2) else ""
+        with columns[index % len(columns)]:
+            st.download_button(
+                f"Descargar Bulk {origin}{owner}",
+                data=path.read_bytes(),
+                file_name=path.name,
+                mime="text/csv",
+                key=f"download_bulk_primary_{index}",
+                use_container_width=True,
+            )
+
+
 def render_results(run: dict[str, Any]) -> None:
     planning_summary = run.get("analytics", {}).get("summary", {})
     st.markdown('<div class="result-title">PLANEACIÓN LISTA.</div>', unsafe_allow_html=True)
-    run_build = run.get("build")
-    if run_build == APP_BUILD:
-        st.caption(f"Versión del motor: {APP_BUILD}")
-    else:
-        st.warning(
-            f"Esta corrida se generó con la versión: "
-            f"{run_build or 'sin sello (anterior a kazuhira-v9)'}. "
-            f"El código actual es {APP_BUILD}."
-        )
-    st.markdown(
-        """
-        <div class="report-note">
-            REQUERIDO = necesidad original de Naked y Otacon (DOI y residual), sin la cobertura de Shalashaska, Solidus, Liquid, Venom ni Kazuhira · PLANEACIÓN FINAL = todo lo asignado, con todos los engines · PALLETS = mismo dato que M³ (VOLUMETRIA).
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
+    render_primary_downloads(run)
 
     swa_report = run.get("swa_report", {})
     if swa_report.get("enabled"):
@@ -10382,36 +10412,6 @@ def render_results(run: dict[str, Any]) -> None:
 
     render_planning_drive_section(run)
 
-    st.markdown(
-        '<div class="result-title">CIUDADES + TIENDAS ATENDIDAS.</div>',
-        unsafe_allow_html=True,
-    )
-    render_kpi_cards(
-        [
-            {
-                "category": "COBERTURA · GEOGRAFÍA",
-                "label": "CIUDADES ATENDIDAS",
-                "value": f"{planning_summary.get('cities_served', 0):,}",
-                "description": (
-                    "Número de ciudades distintas con al menos una unidad de producto "
-                    "asignada. No incluye insumos."
-                ),
-                "tone": "blue",
-            },
-            {
-                "category": "COBERTURA · TIENDAS",
-                "label": "TIENDAS ATENDIDAS",
-                "value": f"{planning_summary.get('stores_served', 0):,}",
-                "description": (
-                    "Warehouses destino distintos que reciben al menos una unidad de "
-                    "producto normal."
-                ),
-                "tone": "acid",
-            },
-        ],
-        columns_count=2,
-    )
-
     storage_override = run.get("origin_storage_override", {})
     if storage_override.get("enabled"):
         st.info(
@@ -10421,7 +10421,7 @@ def render_results(run: dict[str, Any]) -> None:
         )
 
     consolidation = run.get("input_consolidation", {})
-    if consolidation:
+    if False and consolidation:  # Se conserva para auditoría interna; no se muestra en el resultado.
         st.markdown(
             '<span class="section-label">CONSOLIDACIÓN DE ARCHIVOS</span>',
             unsafe_allow_html=True,
@@ -10520,27 +10520,11 @@ def render_results(run: dict[str, Any]) -> None:
         file_label="sin_recomendacion_por_motivo",
     )
 
-    if run.get("analytics"):
-        render_planning_analytics(run["analytics"], run)
-
     if run.get("simulation"):
-        st.markdown(
-            '<span class="section-label">DESCARGAR TODO</span>', unsafe_allow_html=True
-        )
-        st.info(
-            "MODO SIMULACIÓN: no se generaron archivos descargables. Corre sin "
-            "simulación para obtener CSV, Excel, PDF y ZIP."
-        )
+        pass
     else:
-        st.markdown('<span class="section-label">DESCARGAR TODO</span>', unsafe_allow_html=True)
+        st.markdown('<span class="section-label">ARCHIVOS ADICIONALES</span>', unsafe_allow_html=True)
         zip_path = Path(run["zip"])
-        st.download_button(
-            "Descargar planeación completa (.zip)",
-            data=zip_path.read_bytes(),
-            file_name=zip_path.name,
-            mime="application/zip",
-            use_container_width=True,
-        )
 
         with st.expander("¿Por qué no salió este SKU en esta tienda? (consulta puntual)"):
             st.caption(
@@ -10574,8 +10558,6 @@ def render_results(run: dict[str, Any]) -> None:
                 if explanation["healthy"]:
                     st.markdown("**Universo sano:**")
                     st.json(explanation["healthy"])
-
-        st.markdown('<span class="section-label">ARCHIVOS INDIVIDUALES</span>', unsafe_allow_html=True)
 
         def _download_button(path: Path, label: str, key: str) -> None:
             mime = (
@@ -10634,7 +10616,7 @@ def render_results(run: dict[str, Any]) -> None:
                     path, "Descargar reporte de planeación", f"download_report_{index}"
                 )
 
-        if bulk_paths:
+        if False and bulk_paths:  # Los Bulks operativos ya se muestran al inicio.
             # No asumas una cantidad fija: hay tantos Bulk como orígenes
             # seleccionados hayan generado al menos una línea (más owner splits
             # de 425/856), así que esto siempre se acomoda al número real.
@@ -10978,6 +10960,10 @@ def render_results(run: dict[str, Any]) -> None:
             "ℹ️ El Bulk de esta corrida no trae 'Allocation (DOI Based)': no hay "
             "con qué comparar."
         )
+
+    # El resultado termina aquí. Los diagnósticos extensos de salud por bucket
+    # y las tarjetas detalladas por engine quedan fuera de la vista operativa.
+    return
 
     golden_health_check = run.get("golden_health_check", {})
     if golden_health_check.get("enabled"):
