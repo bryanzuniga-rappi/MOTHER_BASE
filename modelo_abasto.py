@@ -3110,22 +3110,21 @@ def write_planning_report(
 def consolidate_operational_rows(rows):
     grouped = {}
     for row in rows:
-        key = tuple(row[k] for k in ("WAREHOUSE_SOURCE", "WAREHOUSE_DESTINATION", "RETAIL_ID"))
+        # Venom es una transferencia independiente: aun cuando comparta
+        # origen, destino y SKU con otro engine debe conservar su propia línea
+        # operativa y su PLANNED_DATE +4.
+        is_venom = "VENOM" in str(row.get("PLANNING_REASON", "")).upper()
+        key = (
+            row["WAREHOUSE_SOURCE"],
+            row["WAREHOUSE_DESTINATION"],
+            row["RETAIL_ID"],
+            is_venom,
+        )
         if key not in grouped:
             grouped[key] = dict(row)
         else:
             for column in ("PLANNED_DATE", "ROUTE", "DELIVERY_PRIORITY", "STORAGE", "OWNER_NAME"):
                 if str(grouped[key].get(column, "")) != str(row.get(column, "")):
-                    # Si una combinación contiene Venom y otra asignación, el
-                    # Bulk no puede duplicar origen-destino-SKU. Se conserva
-                    # una sola línea y Venom manda la fecha (+4 días).
-                    if column == "PLANNED_DATE" and (
-                        "VENOM" in str(grouped[key].get("PLANNING_REASON", "")).upper()
-                        or "VENOM" in str(row.get("PLANNING_REASON", "")).upper()
-                    ):
-                        if "VENOM" in str(row.get("PLANNING_REASON", "")).upper():
-                            grouped[key][column] = row.get(column, "")
-                        continue
                     raise ValueError(f"Bulk incompatible en {key}: {column}")
             grouped[key]["QUANTITY"] += row["QUANTITY"]
     return list(grouped.values())

@@ -3135,13 +3135,15 @@ def append_insumos_to_bulk_444(
 
 
 def consolidate_bulk_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """El sistema operativo acepta una sola ruta origen-destino-SKU."""
-    grouped: dict[tuple[int, int, int], dict[str, Any]] = {}
+    """Consolida por engine, preservando Venom como transferencia separada."""
+    grouped: dict[tuple[int, int, int, bool], dict[str, Any]] = {}
     for row in rows:
+        is_venom = "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper()
         key = (
             int(row["WAREHOUSE_SOURCE"]),
             int(row["WAREHOUSE_DESTINATION"]),
             int(row["RETAIL_ID"]),
+            is_venom,
         )
         existing = grouped.get(key)
         if existing is None:
@@ -3152,13 +3154,6 @@ def consolidate_bulk_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         )
         for column in ("PLANNED_DATE", "ROUTE", "DELIVERY_PRIORITY", "STORAGE", "OWNER_NAME"):
             if str(existing.get(column, "")) != str(row.get(column, "")):
-                if column == "PLANNED_DATE" and (
-                    "VENOM" in str(existing.get(PLANNING_REASON_COLUMN, "")).upper()
-                    or "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper()
-                ):
-                    if "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper():
-                        existing[column] = row.get(column, "")
-                    continue
                 raise ValueError(f"Bulk incompatible en {key}: {column}")
         reasons = {
             reason for item in (existing, row)

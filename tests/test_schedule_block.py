@@ -138,6 +138,31 @@ def test_venom_bulk_rows_always_use_run_date_plus_four():
     assert rows[0]["PLANNED_DATE"] == "03-12-2026"
 
 
+def test_venom_never_consolidates_with_another_engine_in_bulk():
+    base = {
+        "WAREHOUSE_SOURCE": 444,
+        "WAREHOUSE_DESTINATION": 100,
+        "RETAIL_ID": 10,
+        "ROUTE": "",
+        "DELIVERY_PRIORITY": "",
+        "STORAGE": "Room Temperature",
+        "OWNER_NAME": "",
+    }
+    rows = [
+        {**base, "QUANTITY": 5, "PLANNED_DATE": "30-11-2026", "PLANNING_REASON": "FOUNTAIN9 · NAKED ENGINE"},
+        {**base, "QUANTITY": 3, "PLANNED_DATE": "03-12-2026", "PLANNING_REASON": "VENOM · DDMRP"},
+    ]
+
+    consolidated = les_enfants_terribles.consolidate_bulk_rows(rows)
+
+    assert len(consolidated) == 2
+    assert {(row["QUANTITY"], row["PLANNED_DATE"]) for row in consolidated} == {
+        (5, "30-11-2026"),
+        (3, "03-12-2026"),
+    }
+    assert any("VENOM" in row["PLANNING_REASON"] for row in consolidated)
+
+
 def test_bulk_split_keeps_each_destination_whole(tmp_path):
     bulk = tmp_path / "BulkCD_831.csv"
     headers = ["WAREHOUSE_SOURCE", "WAREHOUSE_DESTINATION", "RETAIL_ID"]
