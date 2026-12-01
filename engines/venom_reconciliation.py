@@ -209,7 +209,7 @@ def reconcile_venom_planning(
             zones_cache[pair] = compute_ddmrp_zones(adu, lt, ltf=ltf, vf=vf,
                                                   minimum_green_units=minimum, order_cycle_days=cycle)
         on_order = normal_by_pair[pair] if consider else 0
-        if options.get("consider_incoming", False):
+        if options.get("consider_incoming", True):
             on_order += max(float(catalogs.incoming_stock.get(pair, 0)), 0)
         nfp = max(float(catalogs.stock_base.get(pair, 0)), 0) + on_order
         if options.get("subtract_lead_time_demand", True):

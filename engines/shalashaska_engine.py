@@ -552,7 +552,9 @@ def apply_shalashaska_engine(
             adu = max(float(catalog_adu.get((destination, sku), 0.0)), 0.0)
             current_inventory = max(
                 float(catalogs.stock_base.get((destination, sku), 0.0)), 0.0
-            ) + planned_incoming[(destination, sku)]
+            ) + planned_incoming[(destination, sku)] + max(
+                float(catalogs.incoming_stock.get((destination, sku), 0.0)), 0.0
+            )
             current_doh = current_inventory / adu if adu > 0 else math.inf
             allocation_key = (source, destination, sku)
             options.append(

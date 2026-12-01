@@ -734,3 +734,41 @@ def test_swa_priority_changes_nothing_without_scarcity():
     result = make_result()
     run_kazuhira(result, rows, catalogs, swa_priority=True)
     assert _sent_skus(result) == {10, 11}
+
+
+# --- incoming en TODOS los modos de Solidus ----------------------------------
+
+def _run_mode(mode, incoming, adu=2.0, stock=0.0, **extra):
+    catalogs = make_catalogs(
+        stock_base={(444, 10): 1000.0, (100, 10): stock},
+        incoming_stock={(100, 10): incoming} if incoming else {},
+        **extra,
+    )
+    return m.apply_avl_fill(
+        make_result(), catalog_rows(100, adu=adu), catalogs, CONFIG, set(), (), 4.0,
+        candidate_mode=mode,
+    )
+
+
+def test_stockout_subtracts_incoming_from_target():
+    assert _run_mode("stockout", 0)["units_added"] == 8      # ADU 2 x 4 DOH
+    assert _run_mode("stockout", 5)["units_added"] == 3      # 8 - 5 incoming
+
+
+def test_stockout_skips_when_incoming_covers_the_need():
+    summary = _run_mode("stockout", 20)
+    assert summary["cases_sent"] == 0
+    assert summary["skipped_covered_by_incoming"] == 1
+
+
+def test_preventive_counts_incoming_in_position():
+    # stock 1 (<3) dispara sin incoming; con 10 en camino la posición es 11.
+    assert _run_mode("preventive", 0, stock=1.0)["cases_sent"] == 1
+    assert _run_mode("preventive", 10, stock=1.0)["cases_sent"] == 0
+
+
+def test_special_doh_counts_incoming_in_position():
+    catalogs_kwargs = dict(golden_infaltables={(100, 10)})
+    base = _run_mode("special_doh", 0, **catalogs_kwargs)
+    covered = _run_mode("special_doh", 1000, **catalogs_kwargs)
+    assert covered["units_added"] < base["units_added"] or covered["cases_sent"] == 0

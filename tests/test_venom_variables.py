@@ -90,7 +90,7 @@ def test_qualified_demand_can_be_left_out_of_the_nfp():
 
 def test_incoming_counts_as_on_order_when_enabled():
     c = make_catalogs(incoming_stock={(100, 10): 10.0})
-    assert venom(c)[1][(100, 10)] == 28                                  # apagado (legado)
+    assert venom(c)[1][(100, 10)] == 18                                  # siempre cuenta por defecto
     assert venom(c, consider_incoming=True)[1][(100, 10)] == 18
 
 
@@ -278,5 +278,5 @@ def test_parameters_text_summarizes_the_run():
                           cap_to_store_capacity=True, trigger_zone="green")
     text = m.venom_parameters_text(summary)
     for expected in ("Lead time 5 d", "LTF 0.8", "VF 0.2", "techo verde", "ciclo de pedido 3 d",
-                     "múltiplo 5", "sin incoming", "tope de capacidad propio"):
+                     "múltiplo 5", "con incoming", "tope de capacidad propio"):
         assert expected in text, expected

@@ -521,7 +521,9 @@ def apply_liquid_engine(
             current_inventory = max(
                 float(catalogs.stock_base.get((destination, sku), 0.0)),
                 0.0,
-            ) + planned_incoming.get((destination, sku), 0)
+            ) + planned_incoming.get((destination, sku), 0) + max(
+                float(catalogs.incoming_stock.get((destination, sku), 0.0)), 0.0
+            )
             current_doh = current_inventory / adu if adu > 0 else math.inf
             allocation_key = (source, destination, sku)
             options.append(
