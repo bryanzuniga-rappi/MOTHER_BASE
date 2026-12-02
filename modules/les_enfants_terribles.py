@@ -6018,17 +6018,18 @@ def apply_avl_fill(
             current_doh = (
                 preventive_position / adu if adu > 0 else math.inf
             )
-            # Dispara solo si AMBAS condiciones se cumplen: menos de 1 DOH y
-            # menos de 2 unidades de posición (stock + incoming). Sin ADU no
-            # hay DOH calculable, por lo que no dispara.
+            # Dispara con menos de 2 unidades de posición (stock + incoming) y
+            # menos de 1 DOH. Sin ADU (ni propio ni de la ciudad) no hay DOH
+            # calculable: dispara solo por las unidades y envía al menos 2.
             if destination_stock <= 0 or not (
-                preventive_position < 2 and current_doh < 1
+                preventive_position < 2 and (adu <= 0 or current_doh < 1)
             ):
                 summary["skipped_not_stockout"] += 1
                 continue
             target = max(
                 int(math.ceil(max((adu * doh) - preventive_position, 0.0))),
                 config.minimum_positive_quantity,
+                2 if adu <= 0 else 0,
             )
             summary["preventive_candidates"] += 1
         elif candidate_mode in ("no_fountain9_coverage", "kazuhira"):

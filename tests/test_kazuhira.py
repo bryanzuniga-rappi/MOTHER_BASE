@@ -778,4 +778,22 @@ def test_preventive_requires_both_under_1_doh_and_under_2_units():
     assert _run_mode("preventive", 0, stock=1.0, adu=2.0)["cases_sent"] == 1    # 1 u, 0.5 DOH
     assert _run_mode("preventive", 0, stock=1.0, adu=0.5)["cases_sent"] == 0    # 1 u pero 2 DOH
     assert _run_mode("preventive", 0, stock=2.0, adu=5.0)["cases_sent"] == 0    # 0.4 DOH pero 2 u
-    assert _run_mode("preventive", 0, stock=1.0, adu=0.0)["cases_sent"] == 0    # sin ADU: sin DOH
+    assert _run_mode("preventive", 0, stock=2.0, adu=0.0)["cases_sent"] == 0    # sin ADU pero 2 u
+
+
+def test_preventive_without_adu_fires_and_sends_2_units():
+    for minimum in (1, 2):                      # default 2 / perfil 811+834 en 1
+        config = engine.Config(
+            origin_warehouses=(444,), max_tasks=100, minimum_positive_quantity=minimum
+        )
+        catalogs = make_catalogs(
+            stock_base={(444, 10): 1000.0, (100, 10): 1.0},
+        )
+        summary = m.apply_avl_fill(
+            make_result(), catalog_rows(100, adu=0.0), catalogs, config, set(), (), 4.0,
+            candidate_mode="preventive",
+        )
+        assert summary["cases_sent"] == 1
+        assert summary["units_added"] == 2
+    # el incoming sigue contando como posición
+    assert _run_mode("preventive", 5, stock=1.0, adu=0.0)["cases_sent"] == 0
