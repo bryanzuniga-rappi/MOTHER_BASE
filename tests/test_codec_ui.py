@@ -223,7 +223,7 @@ def test_numbers_in_the_explanations_match_the_real_defaults():
     from engines import liquid_engine
     assert inspect.signature(liquid_engine.apply_liquid_engine).parameters["max_doh"].default == 14.0
     solidus_preventive = m.ENGINE_INFO["Solidus"]["coverages"]["Preventivo"]
-    assert "1 DOH" in solidus_preventive and "3 unidades" in solidus_preventive
+    assert "1 DOH" in solidus_preventive and "2 unidades" in solidus_preventive
     shalashaska = " ".join(m.ENGINE_INFO["Shalashaska"]["how"])
     from engines import shalashaska_engine as sh
     assert sh.FORCED_CITY_BY_ORIGIN[444] == "CDMX" and "444, 811, 831 y 834: CDMX" in shalashaska

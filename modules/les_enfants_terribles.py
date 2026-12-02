@@ -3512,7 +3512,7 @@ ENGINE_INFO: dict[str, dict[str, Any]] = {
         ),
         "coverages": {
             COVERAGE_AVL: "Quiebres (stock 0) del catálogo, hasta el DOH objetivo.",
-            COVERAGE_PREVENTIVE: "Inventario bajo (< 1 DOH o < 3 unidades) sin recomendación positiva.",
+            COVERAGE_PREVENTIVE: "Inventario bajo (< 1 DOH y < 2 unidades) sin recomendación positiva.",
             COVERAGE_SPECIAL_DOH: "Lleva Infaltable, Golden, Anchor y KVI a su DOH objetivo (toggle y DOH por bucket).",
             COVERAGE_NO_FOUNTAIN9: "Quiebres sin recomendación positiva, con Duration y Lead Time por tienda.",
         },
@@ -6018,8 +6018,11 @@ def apply_avl_fill(
             current_doh = (
                 preventive_position / adu if adu > 0 else math.inf
             )
+            # Dispara solo si AMBAS condiciones se cumplen: menos de 1 DOH y
+            # menos de 2 unidades de posición (stock + incoming). Sin ADU no
+            # hay DOH calculable, por lo que no dispara.
             if destination_stock <= 0 or not (
-                preventive_position < 3 or current_doh < 1
+                preventive_position < 2 and current_doh < 1
             ):
                 summary["skipped_not_stockout"] += 1
                 continue

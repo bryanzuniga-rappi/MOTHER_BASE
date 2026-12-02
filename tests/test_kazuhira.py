@@ -762,7 +762,7 @@ def test_stockout_skips_when_incoming_covers_the_need():
 
 
 def test_preventive_counts_incoming_in_position():
-    # stock 1 (<3) dispara sin incoming; con 10 en camino la posición es 11.
+    # stock 1 (<2 u y 0.5 DOH) dispara sin incoming; con 10 en camino la posición es 11.
     assert _run_mode("preventive", 0, stock=1.0)["cases_sent"] == 1
     assert _run_mode("preventive", 10, stock=1.0)["cases_sent"] == 0
 
@@ -772,3 +772,10 @@ def test_special_doh_counts_incoming_in_position():
     base = _run_mode("special_doh", 0, **catalogs_kwargs)
     covered = _run_mode("special_doh", 1000, **catalogs_kwargs)
     assert covered["units_added"] < base["units_added"] or covered["cases_sent"] == 0
+
+
+def test_preventive_requires_both_under_1_doh_and_under_2_units():
+    assert _run_mode("preventive", 0, stock=1.0, adu=2.0)["cases_sent"] == 1    # 1 u, 0.5 DOH
+    assert _run_mode("preventive", 0, stock=1.0, adu=0.5)["cases_sent"] == 0    # 1 u pero 2 DOH
+    assert _run_mode("preventive", 0, stock=2.0, adu=5.0)["cases_sent"] == 0    # 0.4 DOH pero 2 u
+    assert _run_mode("preventive", 0, stock=1.0, adu=0.0)["cases_sent"] == 0    # sin ADU: sin DOH
