@@ -87,7 +87,7 @@ def empty_venom_summary(enabled: bool) -> dict[str, Any]:
         "order_cycle_days": 0.0,
         "trigger_zone": "yellow",
         "subtract_lead_time_demand": True,
-        "consider_incoming": False,
+        "consider_incoming": True,
         "shipping_multiple": 1,
         "cap_to_store_capacity": False,
         "only_manual_skus": False,
@@ -266,7 +266,7 @@ def apply_venom_engine(
     order_cycle_days: float = 0.0,
     trigger_zone: str = "yellow",
     subtract_lead_time_demand: bool = True,
-    consider_incoming: bool = False,
+    consider_incoming: bool = True,
     shipping_multiple: int = 1,
     cap_to_store_capacity: bool = False,
     manual_skus_by_origin: dict[int, set[int]] | None = None,
@@ -660,6 +660,10 @@ def apply_venom_engine(
                     on_order_by_destination_sku[(destination, sku)]
                     if consider_current_planning
                     else 0
+                )
+                on_order += max(
+                    float(catalogs.incoming_stock.get((destination, sku), 0.0)),
+                    0.0,
                 )
                 if on_hand + on_order > 0:
                     continue  # sí tiene stock/incoming: no es caso OOWL.

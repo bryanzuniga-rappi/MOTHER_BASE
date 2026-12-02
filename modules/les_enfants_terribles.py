@@ -5983,6 +5983,9 @@ def apply_avl_fill(
                 summary.get("missing_stock_treated_as_zero", 0) + 1
             )
         destination_stock = max(float(catalogs.stock_base.get(key, 0.0)), 0.0)
+        # El incoming en tránsito (STOCK.INCOMING_TR) cuenta como posición en
+        # TODOS los modos de Solidus y en Kazuhira.
+        incoming = max(float(catalogs.incoming_stock.get(key, 0.0)), 0.0)
         adu = adu_by_key.get(key, 0.0)
         current_doh = destination_stock / adu if adu > 0 else math.inf
         priority_profile = engine.product_priority_profile(
@@ -5997,18 +6000,31 @@ def apply_avl_fill(
             if destination_stock > 0:
                 summary["skipped_not_stockout"] += 1
                 continue
+            raw_stockout_target = adu * doh - incoming
+            if incoming > 0 and raw_stockout_target <= 0:
+                # El incoming en tránsito ya cubre la necesidad.
+                summary["skipped_covered_by_incoming"] = (
+                    summary.get("skipped_covered_by_incoming", 0) + 1
+                )
+                log_skip(key, "INCOMING")
+                continue
             target = max(
-                int(math.ceil(adu * doh)), config.minimum_positive_quantity
+                int(math.ceil(raw_stockout_target)),
+                config.minimum_positive_quantity,
             )
             summary["stockout_candidates"] += 1
         elif candidate_mode == "preventive":
+            preventive_position = destination_stock + incoming
+            current_doh = (
+                preventive_position / adu if adu > 0 else math.inf
+            )
             if destination_stock <= 0 or not (
-                destination_stock < 3 or current_doh < 1
+                preventive_position < 3 or current_doh < 1
             ):
                 summary["skipped_not_stockout"] += 1
                 continue
             target = max(
-                int(math.ceil(max((adu * doh) - destination_stock, 0.0))),
+                int(math.ceil(max((adu * doh) - preventive_position, 0.0))),
                 config.minimum_positive_quantity,
             )
             summary["preventive_candidates"] += 1
@@ -6016,7 +6032,6 @@ def apply_avl_fill(
             # Quebrado (stock = 0) y fuera de excluded_keys; quien llama define
             # qué cuenta como ya cubierto.
             effective_adu = adu if adu > 0 else FICTITIOUS_ADU_NO_FOUNTAIN9
-            incoming = max(catalogs.incoming_stock.get(key, 0.0), 0.0)
             assigned_now = 0
             if candidate_mode == "kazuhira":
                 # Kazuhira dispara por posición: (stock + incoming + asignado)
@@ -6085,7 +6100,7 @@ def apply_avl_fill(
                 summary["skipped_already_served"] += 1
                 continue
             already_assigned = assigned_units_by_key.get(key, 0)
-            current_position = destination_stock + already_assigned
+            current_position = destination_stock + incoming + already_assigned
             if adu > 0:
                 current_doh = current_position / adu
                 if current_doh >= key_doh:
@@ -6101,7 +6116,14 @@ def apply_avl_fill(
                 # hay forma de calcular un DOH objetivo.
                 no_adu_anywhere = True
                 target = max(
-                    config.minimum_positive_quantity - already_assigned, 0
+                    int(
+                        math.ceil(
+                            config.minimum_positive_quantity
+                            - already_assigned
+                            - incoming
+                        )
+                    ),
+                    0,
                 )
                 if target <= 0:
                     summary["skipped_doh_sufficient"] += 1
@@ -6155,11 +6177,7 @@ def apply_avl_fill(
                     if candidate_mode in ("no_fountain9_coverage", "kazuhira")
                     else None
                 ),
-                "INCOMING": (
-                    max(catalogs.incoming_stock.get(key, 0.0), 0.0)
-                    if candidate_mode in ("no_fountain9_coverage", "kazuhira")
-                    else 0.0
-                ),
+                "INCOMING": incoming,
                 "USED_FICTITIOUS_ADU": (
                     candidate_mode in ("no_fountain9_coverage", "kazuhira")
                     and adu <= 0
@@ -7387,7 +7405,7 @@ def execute_planning(
     venom_order_cycle_days: float = 0.0,
     venom_trigger_zone: str = "yellow",
     venom_subtract_lead_time_demand: bool = True,
-    venom_consider_incoming: bool = False,
+    venom_consider_incoming: bool = True,
     venom_shipping_multiple: int = 1,
     venom_cap_to_store_capacity: bool = False,
     venom_manual_skus_by_origin: dict[int, set[int]] | None = None,
@@ -7843,7 +7861,7 @@ def execute_planning(
                     order_cycle_days=float(venom_order_cycle_days),
                     trigger_zone=venom_trigger_zone,
                     subtract_lead_time_demand=venom_subtract_lead_time_demand,
-                    consider_incoming=venom_consider_incoming,
+                    consider_incoming=True,  # el incoming siempre cuenta
                     shipping_multiple=int(venom_shipping_multiple),
                     cap_to_store_capacity=venom_cap_to_store_capacity,
                     manual_skus_by_origin={
@@ -13069,7 +13087,7 @@ def render() -> None:
     venom_trigger_zone = "yellow"
     venom_shipping_multiple = 1
     venom_subtract_lead_time_demand = True
-    venom_consider_incoming = False
+    venom_consider_incoming = True
     venom_cap_to_store_capacity = False
     venom_only_manual_skus = False
     with st.container(border=True, key="engine_venom_module"):
@@ -13212,10 +13230,10 @@ def render() -> None:
                         "Apagado: NFP = on-hand + on-order."
                     ),
                 )
-                venom_consider_incoming = st.toggle(
-                    "Considerar incoming en tránsito",
-                    value=True,
-                    help="Suma STOCK.INCOMING_TR al on-order del NFP.",
+                venom_consider_incoming = True
+                st.caption(
+                    "Incoming en tránsito (STOCK.INCOMING_TR): siempre se suma "
+                    "al on-order del NFP."
                 )
             with flag_b:
                 venom_cap_to_store_capacity = st.toggle(

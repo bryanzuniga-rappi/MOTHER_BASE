@@ -143,11 +143,10 @@ def test_venom_parameters_reach_the_engine():
         "Factor de lead time (LTF)": 0.8, "Factor de variabilidad (VF)": 0.2,
         "Ciclo de pedido (días)": 3.0, "Múltiplo de envío (unidades)": 6,
         "Disparador de reorden": "green", "Limitar a la capacidad de la tienda": True,
-        "Considerar incoming en tránsito": False,
     })
     assert (k["venom_ltf"], k["venom_vf"], k["venom_order_cycle_days"]) == (0.8, 0.2, 3.0)
     assert k["venom_shipping_multiple"] == 6 and k["venom_trigger_zone"] == "green"
-    assert k["venom_cap_to_store_capacity"] is True and k["venom_consider_incoming"] is False
+    assert k["venom_cap_to_store_capacity"] is True and k["venom_consider_incoming"] is True
 
 
 def test_venom_manual_skus_are_parsed_per_origin():
