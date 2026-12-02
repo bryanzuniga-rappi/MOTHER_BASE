@@ -130,7 +130,7 @@ def codec_origin_parameter_defaults(
     xdock_profile = XDOCK_PROFILE_ORIGINS.issubset(selected)
     return {
         "xdock_profile": xdock_profile,
-        "minimum_positive_quantity": 1 if xdock_profile else (3 if is_raiden else 4),
+        "minimum_positive_quantity": 1 if xdock_profile else 2,
         "net_transfer_max": 1.0 if xdock_profile else 3.0,
         "destination_stock_below": 2.0 if xdock_profile else 3.0,
         "doh_target": 1.5 if xdock_profile else 3.0,
