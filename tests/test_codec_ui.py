@@ -223,8 +223,15 @@ def test_numbers_in_the_explanations_match_the_real_defaults():
     from engines import liquid_engine
     assert inspect.signature(liquid_engine.apply_liquid_engine).parameters["max_doh"].default == 14.0
     solidus_preventive = m.ENGINE_INFO["Solidus"]["coverages"]["Preventivo"]
-    assert "1 DOH" in solidus_preventive and "3 unidades" in solidus_preventive
+    assert "1 DOH" in solidus_preventive and "2 unidades" in solidus_preventive
     shalashaska = " ".join(m.ENGINE_INFO["Shalashaska"]["how"])
     from engines import shalashaska_engine as sh
     assert sh.FORCED_CITY_BY_ORIGIN[444] == "CDMX" and "444, 811, 831 y 834: CDMX" in shalashaska
     assert sh.FORCED_CITY_BY_ORIGIN[425] == "GDL" and sh.FORCED_CITY_BY_ORIGIN[49] == "MTY"
+
+
+def test_minimum_positive_quantity_default_is_2_except_cross_docking():
+    for raiden in (False, True):
+        assert m.codec_origin_parameter_defaults([444], is_raiden=raiden)["minimum_positive_quantity"] == 2
+        assert m.codec_origin_parameter_defaults([811], is_raiden=raiden)["minimum_positive_quantity"] == 2
+        assert m.codec_origin_parameter_defaults([811, 834], is_raiden=raiden)["minimum_positive_quantity"] == 1

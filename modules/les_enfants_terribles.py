@@ -130,7 +130,7 @@ def codec_origin_parameter_defaults(
     xdock_profile = XDOCK_PROFILE_ORIGINS.issubset(selected)
     return {
         "xdock_profile": xdock_profile,
-        "minimum_positive_quantity": 1 if xdock_profile else (3 if is_raiden else 4),
+        "minimum_positive_quantity": 1 if xdock_profile else 2,
         "net_transfer_max": 1.0 if xdock_profile else 3.0,
         "destination_stock_below": 2.0 if xdock_profile else 3.0,
         "doh_target": 1.5 if xdock_profile else 3.0,
@@ -3512,7 +3512,7 @@ ENGINE_INFO: dict[str, dict[str, Any]] = {
         ),
         "coverages": {
             COVERAGE_AVL: "Quiebres (stock 0) del catálogo, hasta el DOH objetivo.",
-            COVERAGE_PREVENTIVE: "Inventario bajo (< 1 DOH o < 3 unidades) sin recomendación positiva.",
+            COVERAGE_PREVENTIVE: "Inventario bajo (< 1 DOH y < 2 unidades) sin recomendación positiva.",
             COVERAGE_SPECIAL_DOH: "Lleva Infaltable, Golden, Anchor y KVI a su DOH objetivo (toggle y DOH por bucket).",
             COVERAGE_NO_FOUNTAIN9: "Quiebres sin recomendación positiva, con Duration y Lead Time por tienda.",
         },
@@ -6018,14 +6018,18 @@ def apply_avl_fill(
             current_doh = (
                 preventive_position / adu if adu > 0 else math.inf
             )
+            # Dispara con menos de 2 unidades de posición (stock + incoming) y
+            # menos de 1 DOH. Sin ADU (ni propio ni de la ciudad) no hay DOH
+            # calculable: dispara solo por las unidades y envía al menos 2.
             if destination_stock <= 0 or not (
-                preventive_position < 3 or current_doh < 1
+                preventive_position < 2 and (adu <= 0 or current_doh < 1)
             ):
                 summary["skipped_not_stockout"] += 1
                 continue
             target = max(
                 int(math.ceil(max((adu * doh) - preventive_position, 0.0))),
                 config.minimum_positive_quantity,
+                2 if adu <= 0 else 0,
             )
             summary["preventive_candidates"] += 1
         elif candidate_mode in ("no_fountain9_coverage", "kazuhira"):

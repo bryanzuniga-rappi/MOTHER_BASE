@@ -478,11 +478,11 @@ def test_preventive_respects_custom_minimum_quantity():
     )
     result = make_result()
     m.apply_avl_fill(
-        result, catalog_rows(adu_10=1.0), catalogs, config, set(), (), 2.0,
+        result, catalog_rows(adu_10=2.0), catalogs, config, set(), (), 2.0,
         candidate_mode="preventive",
     )
     prev_rows = [r for r in result.allocation_rows if r["RETAIL_ID"] == 10]
-    # objetivo natural = ceil(2.0-1.0)=1, piso configurado 5 -> manda 5.
+    # 1 u y 0.5 DOH disparan; objetivo natural = ceil(2.0*2.0-1.0)=3, piso 5 -> manda 5.
     assert sum(r["QUANTITY"] for r in prev_rows) == 5
 
 
