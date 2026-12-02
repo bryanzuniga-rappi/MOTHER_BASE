@@ -229,3 +229,10 @@ def test_numbers_in_the_explanations_match_the_real_defaults():
     from engines import shalashaska_engine as sh
     assert sh.FORCED_CITY_BY_ORIGIN[444] == "CDMX" and "444, 811, 831 y 834: CDMX" in shalashaska
     assert sh.FORCED_CITY_BY_ORIGIN[425] == "GDL" and sh.FORCED_CITY_BY_ORIGIN[49] == "MTY"
+
+
+def test_minimum_positive_quantity_default_is_2_except_cross_docking():
+    for raiden in (False, True):
+        assert m.codec_origin_parameter_defaults([444], is_raiden=raiden)["minimum_positive_quantity"] == 2
+        assert m.codec_origin_parameter_defaults([811], is_raiden=raiden)["minimum_positive_quantity"] == 2
+        assert m.codec_origin_parameter_defaults([811, 834], is_raiden=raiden)["minimum_positive_quantity"] == 1
