@@ -392,6 +392,83 @@ def put_unique(
         raise ValueError(message)
 
 
+# RECIBO_DOBLE: solo 444 y 831 manejan Room Temperature y salen en D+1; solo el
+# 831 se parte hacia D+2 cuando la tienda lo requiere.
+RECIBO_DOBLE_ROOM_TEMP_SOURCES: tuple[int, ...] = (444, 831)
+RECIBO_DOBLE_SPLIT_SOURCE = 831
+ROOM_TEMPERATURE = "Room Temperature"
+# Marca (interna) de las líneas de Venom que van en el flujo regular.
+VENOM_REGULAR_FLOW_COLUMN = "VENOM_REGULAR_FLOW"
+
+
+def is_separate_venom_line(row: dict[str, Any]) -> bool:
+    """Venom es una transferencia aparte (D+4), salvo en el flujo regular."""
+    return "VENOM" in str(
+        row.get("PLANNING_REASON", "")
+    ).upper() and not row.get(VENOM_REGULAR_FLOW_COLUMN)
+
+
+def read_recibo_doble_sheet(
+    worksheet,
+    store_capacity: dict[int, float],
+    default_store_capacity_m3: float,
+    warnings: list[str],
+) -> dict[int, float]:
+    """Lee RECIBO_DOBLE: columna A = warehouse, columna B = máximo (m³/pallets).
+
+    La fila 1 son encabezados. La capacidad de la tienda (CAP_RECIBO, o el
+    default si no aparece ahí) debe ser mayor o igual al máximo declarado; si
+    no, la corrida se detiene con error.
+    """
+    limits: dict[int, float] = {}
+    for row_number, row in enumerate(
+        worksheet.iter_rows(min_row=2, values_only=True), start=2
+    ):
+        raw_warehouse = row[0] if len(row) > 0 else None
+        raw_limit = row[1] if len(row) > 1 else None
+        if not clean_text(raw_warehouse) and not clean_text(raw_limit):
+            continue
+        warehouse = to_id(
+            raw_warehouse, f"RECIBO_DOBLE fila {row_number}.WAREHOUSE", True
+        )
+        if warehouse is None:
+            continue
+        try:
+            limit = float(
+                raw_limit
+                if isinstance(raw_limit, (int, float))
+                else clean_text(raw_limit)
+            )
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"RECIBO_DOBLE fila {row_number}: máximo de pallets inválido "
+                f"para warehouse {warehouse}: {raw_limit!r}"
+            ) from None
+        if not math.isfinite(limit) or limit <= 0:
+            raise ValueError(
+                f"RECIBO_DOBLE fila {row_number}: el máximo de pallets debe ser "
+                f"mayor que 0 (warehouse {warehouse}: {raw_limit!r})"
+            )
+        put_unique(limits, warehouse, limit, warnings, "RECIBO_DOBLE", "min")
+
+    invalid = [
+        (warehouse, limit, store_capacity.get(warehouse, default_store_capacity_m3))
+        for warehouse, limit in sorted(limits.items())
+        if store_capacity.get(warehouse, default_store_capacity_m3) < limit - 1e-9
+    ]
+    if invalid:
+        detail = "; ".join(
+            f"warehouse {warehouse}: RECIBO_DOBLE {limit:g} > capacidad {capacity:g}"
+            for warehouse, limit, capacity in invalid
+        )
+        raise ValueError(
+            "RECIBO_DOBLE: el máximo por recibo no puede superar la capacidad "
+            f"de CAP_RECIBO (sin fila en CAP_RECIBO se usa {default_store_capacity_m3:g}). "
+            + detail
+        )
+    return limits
+
+
 # Zonas PRE MERMA de COPÉRNICO (ZonaPiso): saldo que aún no se descuenta del
 # sistema. Se bloquean en cualquier bodega, igual que LOST.
 PRE_MERMA_ZONES: tuple[str, ...] = ("MOP", "MOR")
@@ -758,6 +835,9 @@ class Catalogs:
     # SKUs de la hoja BLOQUEOS (columna PRODUCT_ID) que nunca se envían a
     # ningún lugar, mantenidos directamente por negocio en DATA_TRANSFERS.
     globally_blocked_skus: set[int] = field(default_factory=set)
+    # RECIBO_DOBLE: tienda -> máximo de m³ (pallets) por transferencia en D+1.
+    # Solo las tiendas listadas pasan por la partición del 831 a D+2.
+    recibo_doble: dict[int, float] = field(default_factory=dict)
     # FARMA bloquea únicamente una combinación destino-SKU. La hoja viene de
     # IMPORTRANGE y puede no estar disponible temporalmente (#REF! en A2).
     farma_block_pairs: set[tuple[int, int]] = field(default_factory=set)
@@ -923,6 +1003,15 @@ def load_catalogs(
                 warnings,
                 "CAP_RECIBO",
                 "min",
+            )
+
+        recibo_doble: dict[int, float] = {}
+        if "RECIBO_DOBLE" in workbook.sheetnames:
+            recibo_doble = read_recibo_doble_sheet(
+                workbook["RECIBO_DOBLE"],
+                store_capacity,
+                config.default_store_capacity_m3,
+                warnings,
             )
 
         if copernico_paths:
@@ -1319,6 +1408,7 @@ def load_catalogs(
         run_weekday_norm=run_weekday_norm,
         copernico_unusable_by_reason=copernico_unusable_by_reason,
         globally_blocked_skus=globally_blocked_skus,
+        recibo_doble=recibo_doble,
         farma_block_pairs=farma_block_pairs,
         pilot_store_ids=pilot_store_ids,
         product_catalog=product_catalog,
@@ -2856,11 +2946,100 @@ def planned_date_for_storage(storage: Any, run_date: date) -> str:
     return (run_date + timedelta(days=offset)).strftime("%d-%m-%Y")
 
 
+def apply_recibo_doble_split(
+    rows: list[dict[str, Any]],
+    catalogs: Catalogs,
+    run_date: date,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Mueve a D+2 las líneas más voluminosas del 831 en tiendas de RECIBO_DOBLE.
+
+    Solo cambia ``PLANNED_DATE`` (nunca cantidades). El 444 siempre sale
+    completo en D+1 y no se parte. Por tienda se suma lo que llega en D+1 del
+    444 y del 831; si pasa el máximo, el 831 conserva en D+1 como mucho
+    ``máximo - total del 444`` y el resto (líneas completas, de mayor a menor
+    volumen) pasa a D+2. Devuelve (resumen por tienda partida, advertencias).
+    """
+    summary: list[dict[str, Any]] = []
+    notes: list[str] = []
+    if not catalogs.recibo_doble:
+        return summary, notes
+    day_one = (run_date + timedelta(days=1)).strftime("%d-%m-%Y")
+    day_two = (run_date + timedelta(days=2)).strftime("%d-%m-%Y")
+    eps = 1e-9
+
+    total_444: dict[int, float] = defaultdict(float)
+    lines_831: dict[int, dict[tuple[int, bool], list[dict[str, Any]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for row in rows:
+        destination = row.get("WAREHOUSE_DESTINATION")
+        if destination not in catalogs.recibo_doble:
+            continue
+        if str(row.get("PLANNED_DATE", "")) != day_one:
+            continue
+        source = row.get("WAREHOUSE_SOURCE")
+        if source == 444:
+            total_444[destination] += float(row.get("TOTAL_M3", 0.0) or 0.0)
+        elif source == RECIBO_DOBLE_SPLIT_SOURCE:
+            line_key = (int(row["RETAIL_ID"]), is_separate_venom_line(row))
+            lines_831[destination][line_key].append(row)
+
+    for destination in sorted(lines_831):
+        limit = catalogs.recibo_doble[destination]
+        sent_444 = total_444.get(destination, 0.0)
+        lines = {
+            key: (sum(float(r.get("TOTAL_M3", 0.0) or 0.0) for r in group), group)
+            for key, group in lines_831[destination].items()
+        }
+        sent_831 = sum(volume for volume, _ in lines.values())
+        if sent_444 + sent_831 <= limit + eps:
+            continue
+        budget = max(limit - sent_444, 0.0)
+        remaining = sent_831
+        moved_lines = 0
+        for key, (volume, group) in sorted(
+            lines.items(), key=lambda item: (-item[1][0], item[0])
+        ):
+            if remaining <= budget + eps:
+                break
+            for row in group:
+                row["PLANNED_DATE"] = day_two
+            remaining -= volume
+            moved_lines += 1
+        moved_volume = sent_831 - max(remaining, 0.0)
+        item = {
+            "TIENDA": destination,
+            "MAXIMO_RECIBO_DOBLE": limit,
+            "M3_444_D1": round(sent_444, 6),
+            "M3_831_TOTAL": round(sent_831, 6),
+            "M3_831_D1": round(max(remaining, 0.0), 6),
+            "M3_831_D2": round(moved_volume, 6),
+            "LINEAS_831_D1": len(lines) - moved_lines,
+            "LINEAS_831_D2": moved_lines,
+            "FECHA_D1": day_one,
+            "FECHA_D2": day_two,
+        }
+        summary.append(item)
+        if sent_444 > limit + eps:
+            notes.append(
+                f"RECIBO_DOBLE tienda {destination}: el 444 solo envía "
+                f"{sent_444:,.3f} m³ en D+1 y supera el máximo de {limit:g}; "
+                "el 444 no se parte, así que todo el 831 pasó a D+2."
+            )
+        if moved_volume > limit + eps:
+            notes.append(
+                f"RECIBO_DOBLE tienda {destination}: el remanente del 831 en "
+                f"D+2 ({moved_volume:,.3f} m³) supera el máximo de {limit:g}."
+            )
+    return summary, notes
+
+
 def enrich_operational_bulk_rows(
     rows: list[dict[str, Any]],
     catalogs: Catalogs,
     run_date: date,
     default_m3_per_unit: float | None = None,
+    venom_regular_flow: bool = False,
 ) -> None:
     """Completa las columnas operativas requeridas en cada línea de Bulk.
 
@@ -2886,6 +3065,10 @@ def enrich_operational_bulk_rows(
             if source is not None and sku is not None
             else clean_text(row.get("STORAGE")) or "Room Temperature"
         )
+        if source in RECIBO_DOBLE_ROOM_TEMP_SOURCES:
+            # 444 y 831 solo manejan Room Temperature (D+1), aunque el
+            # catálogo marque refrigerado o congelado.
+            storage = ROOM_TEMPERATURE
         m3_per_unit = (
             catalogs.volume_m3.get(sku, fallback_m3)
             if sku is not None
@@ -2897,10 +3080,16 @@ def enrich_operational_bulk_rows(
         # Venom es una reposición post-planeación: independientemente del
         # storage, se programa cuatro días después de la corrida. Las líneas
         # restantes conservan el calendario por storage.
-        if "VENOM" in str(row.get("PLANNING_REASON", "")).upper():
+        # Con venom_regular_flow (toggle de CODEC) Venom se suma a la
+        # transferencia regular: misma fecha que el resto y misma línea.
+        if "VENOM" in str(row.get("PLANNING_REASON", "")).upper() and not venom_regular_flow:
             row["PLANNED_DATE"] = (run_date + timedelta(days=4)).strftime("%d-%m-%Y")
         else:
             row["PLANNED_DATE"] = planned_date_for_storage(storage, run_date)
+            if venom_regular_flow:
+                row[VENOM_REGULAR_FLOW_COLUMN] = "VENOM" in str(
+                    row.get("PLANNING_REASON", "")
+                ).upper()
 
 
 def excel_safe(value: Any) -> Any:
@@ -3202,7 +3391,7 @@ def consolidate_operational_rows(rows):
         # Venom es una transferencia independiente: aun cuando comparta
         # origen, destino y SKU con otro engine debe conservar su propia línea
         # operativa y su PLANNED_DATE +4.
-        is_venom = "VENOM" in str(row.get("PLANNING_REASON", "")).upper()
+        is_venom = is_separate_venom_line(row)
         key = (
             row["WAREHOUSE_SOURCE"],
             row["WAREHOUSE_DESTINATION"],

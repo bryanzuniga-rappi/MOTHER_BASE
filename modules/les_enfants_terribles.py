@@ -283,6 +283,12 @@ SHEET_DESCRIPTIONS = {
     "CAP_RECIBO": (
         "Capacidad máxima de recibo de cada tienda expresada en metros cúbicos."
     ),
+    "RECIBO_DOBLE": (
+        "Opcional. Columna A = warehouse de la tienda y columna B = máximo de "
+        "pallets (m³) por recibo en D+1. Solo para esas tiendas, si lo que llega "
+        "del 444 + 831 en D+1 pasa el máximo, las líneas de mayor volumen del 831 "
+        "se mueven a D+2. La capacidad de CAP_RECIBO debe ser mayor o igual."
+    ),
     "FARMA": (
         "Combinaciones WAREHOUSE_ID + PRODUCT_ID que se bloquean completamente "
         "cuando la regla «Bloquear FARMA» está activa en CODEC. Se actualiza "
@@ -3162,7 +3168,7 @@ def consolidate_bulk_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Consolida por engine, preservando Venom como transferencia separada."""
     grouped: dict[tuple[int, int, int, bool], dict[str, Any]] = {}
     for row in rows:
-        is_venom = "VENOM" in str(row.get(PLANNING_REASON_COLUMN, "")).upper()
+        is_venom = engine.is_separate_venom_line(row)
         key = (
             int(row["WAREHOUSE_SOURCE"]),
             int(row["WAREHOUSE_DESTINATION"]),
@@ -6667,6 +6673,8 @@ def write_executive_pdf(
     outliers_f9: dict[str, Any],
     fountain9_audit: list[dict[str, Any]] | None = None,
     fountain9_audit_totals: dict[str, int] | None = None,
+    recibo_doble: list[dict[str, Any]] | None = None,
+    recibo_doble_notes: list[str] | None = None,
 ) -> None:
     """Genera un reporte PDF ejecutivo, legible y listo para compartir."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -7297,6 +7305,38 @@ def write_executive_pdf(
             ]
         )
 
+    if recibo_doble:
+        story.extend(
+            [
+                PageBreak(),
+                Paragraph("RECIBO DOBLE: TIENDAS PARTIDAS", title_style),
+                Paragraph(
+                    "Solo el 831 se parte: las líneas de mayor volumen pasan a "
+                    "D+2 para que el total de D+1 (444 + 831) no supere el "
+                    "máximo de RECIBO_DOBLE. El 444 siempre sale completo en D+1.",
+                    subtitle_style,
+                ),
+                Spacer(1, 3 * mm),
+                report_table_pdf(
+                    recibo_doble,
+                    [
+                        ("TIENDA", "TIENDA", str),
+                        ("MAXIMO_RECIBO_DOBLE", "MÁXIMO", fmt_m3),
+                        ("M3_444_D1", "444 D+1", fmt_m3),
+                        ("M3_831_TOTAL", "831 TOTAL", fmt_m3),
+                        ("M3_831_D1", "831 D+1", fmt_m3),
+                        ("M3_831_D2", "831 D+2", fmt_m3),
+                        ("LINEAS_831_D1", "LÍN. D+1", fmt_int),
+                        ("LINEAS_831_D2", "LÍN. D+2", fmt_int),
+                    ],
+                    [24 * mm, 30 * mm, 32 * mm, 34 * mm, 32 * mm, 32 * mm, 30 * mm, 30 * mm],
+                ),
+            ]
+        )
+        for note in recibo_doble_notes or []:
+            story.append(Spacer(1, 2 * mm))
+            story.append(Paragraph(html.escape(note), subtitle_style))
+
     def decorate_page(canvas, document) -> None:
         canvas.saveState()
         canvas.setFillColor(paper)
@@ -7418,6 +7458,7 @@ def execute_planning(
     venom_cap_to_store_capacity: bool = False,
     venom_manual_skus_by_origin: dict[int, set[int]] | None = None,
     venom_only_manual_skus: bool = False,
+    venom_regular_flow: bool = False,
 ) -> dict[str, Any]:
     # La interfaz pasa esta lista desde el recurso cacheado de la base. El
     # fallback sólo existe para llamadas directas de pruebas o integraciones.
@@ -8653,7 +8694,15 @@ def execute_planning(
             catalogs,
             run_date,
             config.default_m3_per_unit,
+            venom_regular_flow=bool(venom_regular_flow and include_venom_engine),
         )
+        # RECIBO_DOBLE: ya con todas las líneas (incluida Venom si va en el
+        # flujo regular), solo se cambia la fecha de algunas líneas del 831.
+        recibo_doble_summary, recibo_doble_notes = engine.apply_recibo_doble_split(
+            result.allocation_rows, catalogs, run_date
+        )
+        result.recibo_doble_summary = recibo_doble_summary
+        result.warnings.extend(recibo_doble_notes)
         excluded_f9 = {}
         f9_blocked_store_ids = engine_blocked_store_ids - pilot_store_ids
         for instruction in consolidation_summary.get("fountain9_instructions", []):
@@ -8872,6 +8921,8 @@ def execute_planning(
             outliers_f9=outlier_summary,
             fountain9_audit=fountain9_audit,
             fountain9_audit_totals=audit_totals,
+            recibo_doble=recibo_doble_summary,
+            recibo_doble_notes=recibo_doble_notes,
         )
         local_files.append(pdf_path)
         phase("exports.pdf.done")
@@ -13101,6 +13152,7 @@ def render() -> None:
     venom_consider_incoming = True
     venom_cap_to_store_capacity = False
     venom_only_manual_skus = False
+    venom_regular_flow = False
     with st.container(border=True, key="engine_venom_module"):
         include_venom_engine = bool(st.session_state["mb_engine_venom_enabled"])
         if render_action_card(
@@ -13255,6 +13307,16 @@ def render() -> None:
                         "aparte de lo que ya usaron los demás engines y sin sumarse a "
                         "ello. Kazuhira solo ve el remanente de los demás engines, "
                         "sin contar a Venom."
+                    ),
+                )
+                venom_regular_flow = st.toggle(
+                    "Incluir Venom en la planeación regular",
+                    value=False,
+                    help=(
+                        "Apagado: Venom sale como transferencia aparte en D+4. "
+                        "Encendido: sus líneas se suman a la transferencia regular "
+                        "(D+1, o D+2 si RECIBO_DOBLE parte esa línea del 831) y "
+                        "participan en esa partición."
                     ),
                 )
                 venom_only_manual_skus = st.toggle(
@@ -13697,6 +13759,7 @@ def render() -> None:
                     venom_cap_to_store_capacity=venom_cap_to_store_capacity,
                     venom_manual_skus_by_origin=venom_manual_skus_by_origin,
                     venom_only_manual_skus=venom_only_manual_skus,
+                    venom_regular_flow=venom_regular_flow,
                 )
                 status.update(label="Planeación finalizada", state="complete", expanded=False)
             st.session_state["last_run"] = run
