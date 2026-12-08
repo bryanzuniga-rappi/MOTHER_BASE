@@ -424,3 +424,43 @@ def test_sku_absent_from_copernico_no_restriction_for_any_warehouse():
         info = engine.source_stock_components(catalogs, warehouse, 999)
         assert info["copernico_unusable"] == 0.0, f"falló en bodega {warehouse}"
         assert info["adjusted"] == 30
+
+
+def test_pre_merma_zones_mop_mor_excluded_and_identified_separately(tmp_path):
+    path = tmp_path / "copernico.csv"
+    _write_copernico_csv(
+        path,
+        [
+            [444, 10, "ZABCDEFG", 5, "MOP"],
+            [831, 11, "ZABCDEFG", 3, "MOR"],
+            [444, 12, "ZABCDEFG", 2, "mop"],       # sin importar mayúsculas
+            [444, 13, "ZABCDEFG", 7, "LOST"],
+            [444, 14, "ZABCDEFG", 9, ""],           # usable
+        ],
+    )
+    unusable, _storage_overrides, summary = engine.load_copernico_unusable_csv(path)
+
+    assert unusable[(444, 10)] == 5.0
+    assert unusable[(831, 11)] == 3.0
+    assert unusable[(444, 12)] == 2.0
+    assert (444, 14) not in unusable
+    by_reason = summary["unusable_by_reason"]
+    assert by_reason["MOP"] == {(444, 10): 5.0, (444, 12): 2.0}
+    assert by_reason["MOR"] == {(831, 11): 3.0}
+    assert by_reason["LOST"] == {(444, 13): 7.0}          # LOST no cambia
+    assert summary["pre_merma_rows"] == {"MOP": 2, "MOR": 1}
+    assert summary["pre_merma_units"] == {"MOP": 7.0, "MOR": 3.0}
+    assert summary["pre_merma_warehouses"] == {"MOP": [444], "MOR": [831]}
+    assert summary["lost_zone_rows"] == 1
+    assert engine.COPERNICO_REASON_LABELS["MOP"] == "PRE MERMA MOP"
+    assert engine.COPERNICO_REASON_LABELS["MOR"] == "PRE MERMA MOR"
+
+
+def test_pre_merma_in_warehouse_856_bypasses_zone_classification(tmp_path):
+    path = tmp_path / "copernico.csv"
+    _write_copernico_csv(path, [[856, 20, "", 4, "MOP"], [856, 21, "", 6, "D"]])
+    unusable, _storage_overrides, summary = engine.load_copernico_unusable_csv(path)
+    assert unusable[(856, 20)] == 4.0
+    assert (856, 21) not in unusable
+    assert summary["pre_merma_rows"]["MOP"] == 1
+    assert summary["warehouse_856_unknown_zone_rows"] == 0
