@@ -392,6 +392,11 @@ def put_unique(
         raise ValueError(message)
 
 
+# Zonas PRE MERMA de COPÉRNICO (ZonaPiso): saldo que aún no se descuenta del
+# sistema. Se bloquean en cualquier bodega, igual que LOST.
+PRE_MERMA_ZONES: tuple[str, ...] = ("MOP", "MOR")
+
+
 def copernico_is_usable(location: Any, warehouse: int | None = None) -> bool:
     """Replica las fórmulas históricas de ubicación y USABLE?."""
     value = clean_text(location).upper()
@@ -448,6 +453,10 @@ def load_copernico_unusable_csv(
     unusable_stock: dict[tuple[int, int], float] = defaultdict(float)
     unusable_by_reason: dict[str, dict[tuple[int, int], float]] = {
         "LOST": defaultdict(float),
+        # Zonas PRE MERMA (MOP, MOR): saldo que todavía no se ha descontado
+        # del sistema. Se bloquean igual que LOST, pero se identifican aparte.
+        "MOP": defaultdict(float),
+        "MOR": defaultdict(float),
         "CANCELADOS": defaultdict(float),
         # RECIBO_* ya no es un motivo de exclusión (ver copernico_is_usable)
         # — se quitó esta llave porque nunca vuelve a poblarse.
@@ -466,6 +475,11 @@ def load_copernico_unusable_csv(
     lost_zone_rows = 0
     lost_zone_units = 0.0
     lost_zone_warehouses: set[int] = set()
+    pre_merma_rows = {zone: 0 for zone in PRE_MERMA_ZONES}
+    pre_merma_units = {zone: 0.0 for zone in PRE_MERMA_ZONES}
+    pre_merma_warehouses: dict[str, set[int]] = {
+        zone: set() for zone in PRE_MERMA_ZONES
+    }
     files_processed = 0
     row_count_mismatches: list[dict[str, Any]] = []
 
@@ -546,6 +560,19 @@ def load_copernico_unusable_csv(
                     unusable_rows += 1
                     unusable_stock[(warehouse, sku)] += balance
                     unusable_by_reason["LOST"][(warehouse, sku)] += balance
+                    if warehouse == 856:
+                        warehouse_856_rows += 1
+                    continue
+
+                # ZonaPiso = MOP / MOR: zonas pre merma, aún no descontadas del
+                # sistema. Se excluyen en cualquier bodega y se reportan aparte.
+                if floor_zone in PRE_MERMA_ZONES:
+                    pre_merma_rows[floor_zone] += 1
+                    pre_merma_units[floor_zone] += balance
+                    pre_merma_warehouses[floor_zone].add(warehouse)
+                    unusable_rows += 1
+                    unusable_stock[(warehouse, sku)] += balance
+                    unusable_by_reason[floor_zone][(warehouse, sku)] += balance
                     if warehouse == 856:
                         warehouse_856_rows += 1
                     continue
@@ -654,6 +681,11 @@ def load_copernico_unusable_csv(
         "lost_zone_rows": lost_zone_rows,
         "lost_zone_units": lost_zone_units,
         "lost_zone_warehouses": sorted(lost_zone_warehouses),
+        "pre_merma_rows": dict(pre_merma_rows),
+        "pre_merma_units": dict(pre_merma_units),
+        "pre_merma_warehouses": {
+            zone: sorted(items) for zone, items in pre_merma_warehouses.items()
+        },
         # Saldo no usable, desglosado por motivo específico — para el
         # breakdown detallado ("CORTE POR COPÉRNICO LOST/CANCELADOS/RECIBO").
         "unusable_by_reason": {
@@ -717,7 +749,8 @@ class Catalogs:
     regional_block_enabled: bool = True
     # Día de hoy normalizado igual que SCHEDULE.DAYS (p. ej. LUNES).
     run_weekday_norm: str = ""
-    # Saldo no usable de COPÉRNICO por motivo específico: "LOST", "CANCELADOS",
+    # Saldo no usable de COPÉRNICO por motivo específico: "LOST", "MOP", "MOR",
+    # "CANCELADOS",
     # "ZONA_856", "OTRO_NO_USABLE" -> {(warehouse, sku): unidades}.
     copernico_unusable_by_reason: dict[str, dict[tuple[int, int], float]] = field(
         default_factory=dict
@@ -961,6 +994,23 @@ def load_catalogs(
                     f"ZonaPiso = LOST ({copernico_summary['lost_zone_units']:,.0f} "
                     f"unidades) sin importar la bodega. Bodegas afectadas: "
                     f"{lost_warehouse_text}."
+                )
+            for pre_merma_zone in PRE_MERMA_ZONES:
+                if not copernico_summary["pre_merma_rows"].get(pre_merma_zone):
+                    continue
+                pre_merma_warehouse_text = ", ".join(
+                    map(
+                        str,
+                        copernico_summary["pre_merma_warehouses"][pre_merma_zone],
+                    )
+                ) or "sin bodegas"
+                warnings.append(
+                    "COPÉRNICO CSV: se excluyeron "
+                    f"{copernico_summary['pre_merma_rows'][pre_merma_zone]:,} filas "
+                    f"de zona PRE MERMA {pre_merma_zone} "
+                    f"({copernico_summary['pre_merma_units'][pre_merma_zone]:,.0f} "
+                    "unidades aún no descontadas del sistema) sin importar la "
+                    f"bodega. Bodegas afectadas: {pre_merma_warehouse_text}."
                 )
             if copernico_summary["storage_conflicts_856"]:
                 warnings.append(
@@ -1892,6 +1942,8 @@ def is_delivery_blocked(
 # combinar con las claves de ``Catalogs.copernico_unusable_by_reason``.
 COPERNICO_REASON_LABELS: dict[str, str] = {
     "LOST": "LOST",
+    "MOP": "PRE MERMA MOP",
+    "MOR": "PRE MERMA MOR",
     "CANCELADOS": "CANCELADOS",
     "ZONA_856": "ZONA 856",
     "OTRO_NO_USABLE": "OTRO",

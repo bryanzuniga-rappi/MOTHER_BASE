@@ -499,6 +499,10 @@ BREAKDOWN_ORDER = (
     "OK PARCIAL - CORTE POR COPÉRNICO",
     "CORTE POR COPÉRNICO LOST",
     "OK PARCIAL - CORTE POR COPÉRNICO LOST",
+    "CORTE POR COPÉRNICO PRE MERMA MOP",
+    "OK PARCIAL - CORTE POR COPÉRNICO PRE MERMA MOP",
+    "CORTE POR COPÉRNICO PRE MERMA MOR",
+    "OK PARCIAL - CORTE POR COPÉRNICO PRE MERMA MOR",
     "CORTE POR COPÉRNICO CANCELADOS",
     "OK PARCIAL - CORTE POR COPÉRNICO CANCELADOS",
     # "CORTE POR COPÉRNICO RECIBO" ya no existe: RECIBO_* dejó de ser
@@ -5243,7 +5247,7 @@ SCHEDULE_CUT_LABELS = {
 
 def is_copernico_cut_label(tipo_de_corte: str) -> bool:
     """True si el TIPO_DE_CORTE es cualquier variante de corte por COPÉRNICO,
-    con o sin el motivo específico como sufijo (LOST, CANCELADOS,
+    con o sin el motivo específico como sufijo (LOST, PRE MERMA MOP/MOR, CANCELADOS,
     ZONA 856, OTRO)."""
     return tipo_de_corte.startswith("CORTE POR COPÉRNICO") or tipo_de_corte.startswith(
         "OK PARCIAL - CORTE POR COPÉRNICO"
@@ -12186,6 +12190,9 @@ def render() -> None:
             - **Bodega 856:** manda exclusivamente `ZonaPiso`; el valor de
               `Ubicacion` no determina si el saldo se puede planear.
             - **Cualquier bodega:** `ZonaPiso = LOST` siempre se descuenta.
+            - **Cualquier bodega:** `ZonaPiso = MOP` o `MOR` (zonas **PRE MERMA**,
+              saldo aún no descontado del sistema) también se descuenta y se
+              reporta aparte como `PRE MERMA MOP` / `PRE MERMA MOR`.
 
             **Reglas de Bodega 856 usando `ZonaPiso`:**
 
