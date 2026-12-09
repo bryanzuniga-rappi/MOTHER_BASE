@@ -289,6 +289,12 @@ SHEET_DESCRIPTIONS = {
         "del 444 + 831 en D+1 pasa el máximo, las líneas de mayor volumen del 831 "
         "se mueven a D+2. La capacidad de CAP_RECIBO debe ser mayor o igual."
     ),
+    "SOTANO_CEDA": (
+        "Opcional. Una columna PRODUCT_ID. En 811 y 834, los SKUs listados salen "
+        "en una TR separada de la normal: un Bulk adicional (BulkCD_811_SOTANO / "
+        "BulkCD_834_SOTANO) con solo esos SKUs, con las mismas reglas del plan, "
+        "y se quitan del Bulk normal."
+    ),
     "FARMA": (
         "Combinaciones WAREHOUSE_ID + PRODUCT_ID que se bloquean completamente "
         "cuando la regla «Bloquear FARMA» está activa en CODEC. Se actualiza "
@@ -3255,6 +3261,55 @@ def split_bulk_csvs_by_destination(
             )
     return output_files
 
+
+
+def split_sotano_ceda_bulks(
+    local_files: list[Path],
+    result,
+    catalogs,
+) -> dict[int, dict[str, int]]:
+    """Separa de 811/834 los SKUs de SOTANO_CEDA en un Bulk propio.
+
+    Solo cambia la salida: el plan (stock, capacidad, tareas, fechas) ya está
+    decidido. Corre después de reescribir los Bulks. Las líneas Venom (D+4)
+    de esos SKUs también van al Bulk de sótano, como línea separada.
+    """
+    skus = set(getattr(catalogs, "sotano_ceda_skus", set()) or ())
+    summary: dict[int, dict[str, int]] = {}
+    if not skus:
+        return summary
+    for source in engine.SOTANO_CEDA_SOURCES:
+        normal_path = next(
+            (p for p in local_files if p.name == f"BulkCD_{source}.csv"), None
+        )
+        if normal_path is None:
+            continue
+        source_rows = [
+            row for row in result.allocation_rows
+            if int(row["WAREHOUSE_SOURCE"]) == source
+        ]
+        sotano_rows = [r for r in source_rows if int(r["RETAIL_ID"]) in skus]
+        if not sotano_rows:
+            continue
+        normal_rows = [r for r in source_rows if int(r["RETAIL_ID"]) not in skus]
+        sotano_path = normal_path.with_name(
+            f"BulkCD_{source}_{engine.SOTANO_CEDA_SUFFIX}.csv"
+        )
+        sotano_consolidated = consolidate_bulk_rows(sotano_rows)
+        engine.write_csv(sotano_path, sotano_consolidated, BULK_OUTPUT_COLUMNS)
+        local_files.append(sotano_path)
+        if normal_rows:
+            engine.write_csv(
+                normal_path, consolidate_bulk_rows(normal_rows), BULK_OUTPUT_COLUMNS
+            )
+        else:
+            normal_path.unlink()
+            local_files.remove(normal_path)
+        summary[source] = {
+            "lines": len(sotano_consolidated),
+            "units": sum(int(r.get("QUANTITY", 0) or 0) for r in sotano_consolidated),
+        }
+    return summary
 
 
 def rewrite_bulk_csvs_with_planning_reason(
@@ -8811,6 +8866,13 @@ def execute_planning(
             )
             local_files.append(outlier_path)
         rewrite_bulk_csvs_with_planning_reason(local_files, result)
+        sotano_ceda_summary = split_sotano_ceda_bulks(local_files, result, catalogs)
+        for sotano_source, sotano_info in sotano_ceda_summary.items():
+            result.warnings.append(
+                f"SOTANO_CEDA: origen {sotano_source} separó "
+                f"{sotano_info['lines']:,} líneas ({sotano_info['units']:,} u) "
+                f"en BulkCD_{sotano_source}_{engine.SOTANO_CEDA_SUFFIX}.csv."
+            )
         insumos_summary = append_insumos_to_bulk_444(
             local_files,
             result,
