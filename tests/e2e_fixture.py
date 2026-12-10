@@ -19,7 +19,7 @@ EMPTY_SHEETS = {
     "444_HV": ["EAN", "Category"],
     "831_HV": ["EAN", "Category"],
     "RACKEADOS": ["WHS", "SYNC"],
-    "CAP_RECIBO": ["WH_ID", "CAP"],
+    "CAP_RECIBO": ["WH_ID", "CAPACIDAD", "LIMITE"],
     "KVI": ["WAREHOUSE_ID", "PRODUCT_ID", "KVI"],
     "FARMA": ["WAREHOUSE_ID", "PRODUCT_ID", "MAKER"],
     "CEDIS_CHEDRAUI": ["WAREHOUSE_ID"],

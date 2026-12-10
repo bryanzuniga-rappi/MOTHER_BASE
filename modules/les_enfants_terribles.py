@@ -281,13 +281,13 @@ SHEET_DESCRIPTIONS = {
         "se excluyen completamente del stock utilizable."
     ),
     "CAP_RECIBO": (
-        "Capacidad máxima de recibo de cada tienda expresada en metros cúbicos."
-    ),
-    "RECIBO_DOBLE": (
-        "Opcional. Columna A = warehouse de la tienda y columna B = máximo de "
-        "pallets (m³) por recibo en D+1. Solo para esas tiendas, si lo que llega "
-        "del 444 + 831 en D+1 pasa el máximo, las líneas de mayor volumen del 831 "
-        "se mueven a D+2. La capacidad de CAP_RECIBO debe ser mayor o igual."
+        "Capacidad máxima de recibo de cada tienda en metros cúbicos "
+        "(columna CAPACIDAD). La columna opcional LIMITE es el máximo de pallets "
+        "(m³) por recibo en D+1: en las tiendas con LIMITE menor que CAPACIDAD, "
+        "si lo que llega del 444 + 831 en D+1 pasa el límite, las líneas de mayor "
+        "volumen del 831 se mueven a D+2. LIMITE vacío o igual a la capacidad no "
+        "activa ese flujo; no puede ser mayor que la capacidad. ORIGINAL y "
+        "DIFERENCIA no se usan."
     ),
     "SOTANO_CEDA": (
         "Opcional. Una columna PRODUCT_ID. En 811 y 834, los SKUs listados salen "

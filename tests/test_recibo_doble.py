@@ -16,47 +16,76 @@ D1, D2 = "08-12-2026", "09-12-2026"
 
 # --- lectura y validación ----------------------------------------------------
 
-def _sheet(rows):
+def _sheet(rows, headers=("WH_ID", "CAPACIDAD", "LIMITE", "ORIGINAL", "DIFERENCIA")):
     workbook = openpyxl.Workbook()
     sheet = workbook.active
-    sheet.append(["WAREHOUSE", "PALLETS"])  # fila 1 = encabezados
+    sheet.append(list(headers))
     for row in rows:
         sheet.append(list(row))
     return sheet
 
 
-def test_reads_limits_by_position_and_skips_header():
+def _read(rows, default=10.0, **kwargs):
     warnings = []
-    limits = engine.read_recibo_doble_sheet(
-        _sheet([(847, 10), (129, "8.5"), (None, None)]),
-        {847: 20.0, 129: 20.0},
-        10.0,
-        warnings,
+    capacity, limits = engine.read_cap_recibo_sheet(_sheet(rows, **kwargs), default, warnings)
+    return capacity, limits
+
+
+def test_limit_below_capacity_enters_recibo_doble():
+    capacity, limits = _read(
+        [(129, 22, 10, 14, -8), (804, 22, 9, 14, -8), (None, None, None, None, None)]
     )
-    assert limits == {847: 10.0, 129: 8.5}
+    assert capacity == {129: 22.0, 804: 22.0}
+    assert limits == {129: 10.0, 804: 9.0}
 
 
-def test_capacity_must_be_at_least_the_declared_limit():
+def test_limit_equal_or_blank_is_not_in_the_flow():
+    capacity, limits = _read(
+        [(49, 9, 9, 7, -2), (52, 14, None, 14, 0), (96, 0, 0, 0, 0)]
+    )
+    assert capacity == {49: 9.0, 52: 14.0, 96: 0.0}
+    assert limits == {}
+
+
+def test_limit_above_capacity_is_an_error():
     with pytest.raises(ValueError) as error:
-        engine.read_recibo_doble_sheet(
-            _sheet([(847, 25), (129, 5)]), {847: 20.0, 129: 20.0}, 10.0, []
-        )
+        _read([(847, 20, 25, 10, 0), (129, 22, 10, 14, 0)])
     assert "847" in str(error.value)
     assert "129" not in str(error.value)
 
 
-def test_store_without_cap_recibo_uses_default_capacity_of_10():
-    assert engine.read_recibo_doble_sheet(_sheet([(847, 10)]), {}, 10.0, []) == {
-        847: 10.0
-    }
+def test_missing_capacity_uses_default_and_limit_is_checked_against_it():
+    _, limits = _read([(847, None, 6)])
+    assert limits == {847: 6.0}
     with pytest.raises(ValueError):
-        engine.read_recibo_doble_sheet(_sheet([(847, 12)]), {}, 10.0, [])
+        _read([(847, None, 12)])
 
 
-@pytest.mark.parametrize("bad", [None, "", "abc", 0, -3])
+@pytest.mark.parametrize("bad", ["abc", 0, -3])
 def test_invalid_limit_is_an_error(bad):
     with pytest.raises(ValueError):
-        engine.read_recibo_doble_sheet(_sheet([(847, bad)]), {847: 20.0}, 10.0, [])
+        _read([(847, 20, bad)])
+
+
+def test_legacy_cap_header_and_missing_limit_column_still_work():
+    capacity, limits = _read([(100, 50)], headers=("WH_ID", "CAP"))
+    assert capacity == {100: 50.0}
+    assert limits == {}
+
+
+def test_other_columns_are_ignored_and_header_row_can_be_below_row_1():
+    workbook = openpyxl.Workbook()
+    sheet = workbook.active
+    sheet.append(["nota"])
+    sheet.append(["WH_ID", "ORIGINAL", "CAPACIDAD", "LIMITE"])
+    sheet.append([129, 99, 22, 10])
+    capacity, limits = engine.read_cap_recibo_sheet(sheet, 10.0, [])
+    assert capacity == {129: 22.0}
+    assert limits == {129: 10.0}
+
+
+def test_recibo_doble_sheet_is_no_longer_read():
+    assert not hasattr(engine, "read_recibo_doble_sheet")
 
 
 # --- partición ---------------------------------------------------------------
@@ -267,3 +296,22 @@ def test_execute_planning_accepts_the_new_toggle_and_ui_passes_it():
 
     assert "venom_regular_flow" in inspect.signature(lit.execute_planning).parameters
     assert "venom_regular_flow=venom_regular_flow" in inspect.getsource(lit.render)
+
+
+def test_load_catalogs_reads_capacity_and_limit_from_cap_recibo(tmp_path):
+    from tests.e2e_fixture import build_workbook_bytes
+
+    path = tmp_path / "dt.xlsx"
+    path.write_bytes(
+        build_workbook_bytes(
+            {100: "CDMX", 101: "CDMX"},
+            [10],
+            extra_rows={"CAP_RECIBO": [(100, 22, 10), (101, 9, 9)]},
+        )
+    )
+    catalogs = engine.load_catalogs(
+        path, engine.Config(origin_warehouses=(444,), max_tasks=100)
+    )
+    assert catalogs.store_capacity[100] == 22.0
+    assert catalogs.store_capacity[101] == 9.0
+    assert catalogs.recibo_doble == {100: 10.0}
