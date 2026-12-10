@@ -236,7 +236,6 @@ def test_load_catalogs_end_to_end_applies_lost_exclusion(tmp_path):
     add("RACKEADOS", ["WHS", "SYNC"], [])
     add("CAP_RECIBO", ["WH_ID", "CAP"], [[100, 50]])
     add("CATALOGO", ["WAREHOUSE_ID", "PRODUCT_ID", "ADU"], [])
-    add("KVI", ["WAREHOUSE_ID", "PRODUCT_ID", "KVI"], [])
     add("SHARE_VENTAS", ["WAREHOUSE_ID", "SHARE"], [])
     add("NO_DISPONIBLE", ["WAREHOUSE_ID", "PRODUCT_ID", "STOCK"], [])
     add(
@@ -263,7 +262,7 @@ def test_load_catalogs_end_to_end_applies_lost_exclusion(tmp_path):
     )
     add(
         "GOLDEN_INFALTABLES_ANCHOR",
-        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR"],
+        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR", "IS_KVI"],
         [],
     )
     add(
@@ -321,7 +320,6 @@ def test_load_catalogs_accepts_multiple_copernico_files(tmp_path):
     add("RACKEADOS", ["WHS", "SYNC"], [])
     add("CAP_RECIBO", ["WH_ID", "CAP"], [[100, 50]])
     add("CATALOGO", ["WAREHOUSE_ID", "PRODUCT_ID", "ADU"], [])
-    add("KVI", ["WAREHOUSE_ID", "PRODUCT_ID", "KVI"], [])
     add("SHARE_VENTAS", ["WAREHOUSE_ID", "SHARE"], [])
     add("NO_DISPONIBLE", ["WAREHOUSE_ID", "PRODUCT_ID", "STOCK"], [])
     add(
@@ -348,7 +346,7 @@ def test_load_catalogs_accepts_multiple_copernico_files(tmp_path):
     )
     add(
         "GOLDEN_INFALTABLES_ANCHOR",
-        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR"],
+        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR", "IS_KVI"],
         [],
     )
     add(

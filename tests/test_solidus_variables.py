@@ -12,9 +12,9 @@ SKUS = [10, 11, 12, 13, 14]
 # 10 Infaltable · 11 Golden · 12 Anchor · 13 KVI · 14 recomendado por Fountain9
 BUCKET_SHEETS = {
     "GOLDEN_INFALTABLES_ANCHOR": [
-        (100, 10, 1, 0, 0), (100, 11, 0, 1, 0), (100, 12, 0, 0, 1),
+        (100, 10, 1, 0, 0, 0), (100, 11, 0, 1, 0, 0), (100, 12, 0, 0, 1, 0),
+        (100, 13, 0, 0, 0, "Yes"),
     ],
-    "KVI": [(100, 13, 1)],
 }
 
 
@@ -62,7 +62,7 @@ def test_all_four_buckets_default_target_is_three():
 
 
 def test_overlapping_sku_uses_the_highest_enabled_doh():
-    sheets = {"GOLDEN_INFALTABLES_ANCHOR": [(100, 10, 1, 1, 0)], "KVI": []}   # Infaltable y Golden
+    sheets = {"GOLDEN_INFALTABLES_ANCHOR": [(100, 10, 1, 1, 0)]}   # Infaltable y Golden
     got = lines(run_planning(extra_rows=sheets, special_doh_targets={"INFALTABLE": 2.0, "GOLDEN": 5.0}))
     assert got[10] == 5
     got = lines(run_planning(extra_rows=sheets, special_doh_targets={"INFALTABLE": 2.0}))

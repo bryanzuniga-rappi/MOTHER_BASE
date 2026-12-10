@@ -1222,6 +1222,8 @@ def load_catalogs(
         infaltable_products: set[tuple[int, int]] = set()
         golden_products: set[tuple[int, int]] = set()
         anchor_products: set[tuple[int, int]] = set()
+        # KVI vive en la misma hoja (columna IS_KVI); ya no existe la hoja KVI.
+        kvi_products: set[tuple[int, int]] = set()
         for row in iter_sheet_records(
             workbook,
             "GOLDEN_INFALTABLES_ANCHOR",
@@ -1231,6 +1233,7 @@ def load_catalogs(
                 "IS_INFALTABLE",
                 "IS_GOLDEN",
                 "IS_ANCHOR",
+                "IS_KVI",
             ],
         ):
             destination = to_id(
@@ -1258,19 +1261,8 @@ def load_catalogs(
                 golden_products.add(key)
             if active_flag(row["IS_ANCHOR"]):
                 anchor_products.add(key)
-
-        kvi_products: set[tuple[int, int]] = set()
-        for row in iter_sheet_records(
-            workbook,
-            "KVI",
-            ["WAREHOUSE_ID", "PRODUCT_ID", "KVI"],
-        ):
-            warehouse = to_id(row["WAREHOUSE_ID"], "KVI.WAREHOUSE_ID", True)
-            sku = to_id(row["PRODUCT_ID"], "KVI.PRODUCT_ID", True)
-            kvi_flag = clean_text(row["KVI"]).upper()
-            is_kvi = kvi_flag not in {"0", "FALSE", "FALSO", "NO", "N"}
-            if warehouse is not None and sku is not None and is_kvi:
-                kvi_products.add((warehouse, sku))
+            if active_flag(row["IS_KVI"]):
+                kvi_products.add(key)
 
         stores: dict[int, dict[str, str]] = {}
         for row in iter_sheet_records(

@@ -194,7 +194,6 @@ def configured_chedraui_origins(workbook_bytes: bytes | None) -> tuple[int, ...]
 
 ALEPH_SHEETS = {
     "CATALOGO",
-    "KVI",
     "NO_DISPONIBLE",
     "POR_MERMAR",
     "STOCK",
@@ -223,7 +222,6 @@ REQUIRED_DATABASE_SHEETS = (
     "PILOTO",
     "CEDIS_CHEDRAUI",
     "CATALOGO",
-    "KVI",
     "NO_DISPONIBLE",
     "POR_MERMAR",
     "STOCK",
@@ -316,10 +314,6 @@ SHEET_DESCRIPTIONS = {
         "detectar oportunidades de quiebre y completar tareas disponibles mediante "
         "la cobertura AVL opcional."
     ),
-    "KVI": (
-        "Productos KVI definidos por warehouse destino y PRODUCT_ID. Se atienden "
-        "antes que los productos regulares, sin poder saltarse bloqueos operativos."
-    ),
     "NO_DISPONIBLE": (
         "Stock no disponible por warehouse y producto que debe descontarse del "
         "inventario disponible final."
@@ -341,7 +335,9 @@ SHEET_DESCRIPTIONS = {
     ),
     "GOLDEN_INFALTABLES_ANCHOR": (
         "Clasificación por warehouse destino y producto. Define por separado "
-        "INFALTABLES, GOLDEN y ANCHOR con jerarquía estricta en ese orden."
+        "INFALTABLES, GOLDEN y ANCHOR con jerarquía estricta en ese orden, y en "
+        "la columna IS_KVI los productos KVI (antes hoja KVI), que se atienden "
+        "antes que los regulares sin saltarse bloqueos operativos."
     ),
     "TIENDA": (
         "Catálogo de warehouses con nombre, ciudad y SHARE. Liquid Engine usa "
@@ -376,7 +372,6 @@ ALEPH_MAX_AGE_HOURS = {
     "INSUMOS": 1.2,
     "NO_DISPONIBLE": 1.2,
     "POR_MERMAR": 24.0,
-    "KVI": 24.0,
     "CATALOGO": 24.0,
     "GOLDEN_INFALTABLES_ANCHOR": 24.0,
     "TIENDA": 24.0,

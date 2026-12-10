@@ -315,3 +315,57 @@ def test_load_catalogs_reads_capacity_and_limit_from_cap_recibo(tmp_path):
     assert catalogs.store_capacity[100] == 22.0
     assert catalogs.store_capacity[101] == 9.0
     assert catalogs.recibo_doble == {100: 10.0}
+
+
+# --- KVI ahora vive en GOLDEN_INFALTABLES_ANCHOR (columna IS_KVI) -----------
+
+def _load_with_golden(tmp_path, rows, headers=None):
+    import openpyxl as xl
+    from tests.e2e_fixture import build_workbook_bytes
+
+    path = tmp_path / "dt.xlsx"
+    path.write_bytes(
+        build_workbook_bytes(
+            {100: "CDMX"}, [10], extra_rows={"GOLDEN_INFALTABLES_ANCHOR": rows}
+        )
+    )
+    if headers is not None:
+        workbook = xl.load_workbook(path)
+        sheet = workbook["GOLDEN_INFALTABLES_ANCHOR"]
+        sheet.delete_rows(1)
+        sheet.insert_rows(1)
+        for index, header in enumerate(headers, start=1):
+            sheet.cell(row=1, column=index, value=header)
+        workbook.save(path)
+    return engine.load_catalogs(
+        path, engine.Config(origin_warehouses=(444,), max_tasks=100)
+    )
+
+
+def test_kvi_is_read_from_is_kvi_column_of_golden_sheet(tmp_path):
+    catalogs = _load_with_golden(
+        tmp_path,
+        [(100, 10, "No", "No", "No", "Yes"), (100, 11, "Yes", "No", "No", "No")],
+    )
+    assert catalogs.kvi_products == {(100, 10)}
+    assert catalogs.infaltable_products == {(100, 11)}
+
+
+def test_missing_is_kvi_column_is_an_error(tmp_path):
+    with pytest.raises(ValueError):
+        _load_with_golden(
+            tmp_path,
+            [(100, 10, "No", "No", "No")],
+            headers=["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR"],
+        )
+
+
+def test_kvi_sheet_is_not_required_anymore(tmp_path):
+    from tests._streamlit_stub import install
+
+    install()
+    from modules import les_enfants_terribles as lit
+
+    assert "KVI" not in lit.REQUIRED_DATABASE_SHEETS
+    assert "KVI" not in lit.ALEPH_SHEETS
+    assert "KVI" not in lit.SHEET_DESCRIPTIONS

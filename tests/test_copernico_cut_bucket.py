@@ -188,7 +188,6 @@ def test_copernico_cut_label_includes_specific_reason_end_to_end(tmp_path):
     add("RACKEADOS", ["WHS", "SYNC"], [])
     add("CAP_RECIBO", ["WH_ID", "CAP"], [[100, 50]])
     add("CATALOGO", ["WAREHOUSE_ID", "PRODUCT_ID", "ADU"], [])
-    add("KVI", ["WAREHOUSE_ID", "PRODUCT_ID", "KVI"], [])
     add("SHARE_VENTAS", ["WAREHOUSE_ID", "SHARE"], [])
     add("NO_DISPONIBLE", ["WAREHOUSE_ID", "PRODUCT_ID", "STOCK"], [])
     add(
@@ -211,7 +210,7 @@ def test_copernico_cut_label_includes_specific_reason_end_to_end(tmp_path):
     )
     add(
         "GOLDEN_INFALTABLES_ANCHOR",
-        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR"],
+        ["WAREHOUSE_ID", "PRODUCT_ID_SYNC", "IS_INFALTABLE", "IS_GOLDEN", "IS_ANCHOR", "IS_KVI"],
         [],
     )
     add(

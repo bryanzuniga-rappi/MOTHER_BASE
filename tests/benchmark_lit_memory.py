@@ -30,10 +30,9 @@ def main():
     from datetime import date
     stores = {1000 + index: "CDMX" for index in range(args.stores)}
     skus = list(range(10000, 10000 + args.skus))
-    bucket_rows = [(store, sku, 1, 1, 1) for store in stores for sku in skus]
+    bucket_rows = [(store, sku, 1, 1, 1, "Yes") for store in stores for sku in skus]
     db = build_workbook_bytes(stores, skus, origin_stock=100000,
-        extra_rows={"GOLDEN_INFALTABLES_ANCHOR": bucket_rows,
-                    "KVI": [(store, sku, 1) for store in stores for sku in skus]})
+        extra_rows={"GOLDEN_INFALTABLES_ANCHOR": bucket_rows})
     plan = io.StringIO()
     writer = csv.writer(plan)
     writer.writerow(["Warehouseid", "SKU ID", "Current Inventory", "Predicted Demand for selected duration",
