@@ -3980,6 +3980,29 @@ def classify_no_recommendation_reason(row: dict[str, Any]) -> str:
     return "DÉFICIT SIN RECOMENDACIÓN · REVISAR COBERTURA"
 
 
+def hardcode_target_with_incoming(
+    base_target: int,
+    row: dict[str, Any],
+    incoming: float,
+) -> int:
+    """Ajusta el mínimo forzado de Otacon por el incoming en tránsito.
+
+    Aplica solo a los hardcodes (forecast 0, inventario menor a demanda, net
+    transfer bajo). Sin incoming se conserva el mínimo de siempre. Con
+    incoming, la posición es stock + incoming: si cubre la demanda de
+    Fountain9 no se fuerza nada; si no, se envía solo el faltante, sin piso
+    mínimo.
+    """
+    if incoming <= 0 or base_target <= 0:
+        return base_target
+    demand = float(row.get("PREDICTED_DEMAND", 0) or 0)
+    stock = max(float(row.get("CURRENT_INVENTORY", 0) or 0), 0.0)
+    shortfall = demand - stock - incoming
+    if shortfall <= 1e-9:
+        return 0
+    return int(math.ceil(shortfall - 1e-9))
+
+
 def build_no_recommendation_breakdown(result) -> list[dict[str, Any]]:
     """Tabla 3: por qué Fountain9 no pidió nada (TIPO_DE_CORTE = SIN RECOMENDACIÓN)."""
     counts: Counter[str] = Counter()
@@ -8071,11 +8094,33 @@ def execute_planning(
             row for row in engine_plan_rows
             if row["WAREHOUSE_DESTINATION"] not in pilot_store_ids
         ]
+        hardcode_incoming_adjusted = [0]
+        hardcode_incoming_units_saved = [0]
         for row in engine_plan_rows:
             base_target, base_rule = engine.calculate_target_quantity(row, config)
             executed = naked_executed.get(
                 (int(row["WAREHOUSE_DESTINATION"]), int(row["RETAIL_ID"])), 0
             )
+            if row.get("ES_MANUAL_FORECAST_ZERO"):
+                incoming_units = max(
+                    float(
+                        catalogs.incoming_stock.get(
+                            (
+                                int(row["WAREHOUSE_DESTINATION"]),
+                                int(row["RETAIL_ID"]),
+                            ),
+                            0.0,
+                        )
+                    ),
+                    0.0,
+                )
+                adjusted_target = hardcode_target_with_incoming(
+                    base_target, row, incoming_units
+                )
+                if adjusted_target != base_target:
+                    hardcode_incoming_adjusted[0] += 1
+                    hardcode_incoming_units_saved[0] += base_target - adjusted_target
+                base_target = adjusted_target
             row["MB_TOTAL_TARGET"] = base_target
             row["FORCED_TARGET"] = max(base_target - executed, 0)
             row["FORCED_RULE"] = base_rule if row.get("ES_MANUAL_FORECAST_ZERO") else "OTACON_RESIDUAL"
@@ -8087,6 +8132,13 @@ def execute_planning(
         result = engine.plan_transfers(
             engine_plan_rows, catalogs, config, initial_result=naked_result
         )
+        if hardcode_incoming_adjusted[0]:
+            result.warnings.append(
+                "Mínimos de Otacon ajustados por incoming: "
+                f"{hardcode_incoming_adjusted[0]:,} tienda-SKU con incoming "
+                "no recibieron el mínimo forzado completo "
+                f"({hardcode_incoming_units_saved[0]:,} u menos)."
+            )
         naked_allocation_count = len(naked_result.allocation_rows)
         for allocation in result.allocation_rows[naked_allocation_count:]:
             allocation[PLANNING_REASON_COLUMN] = PLANNING_REASON_OTACON
