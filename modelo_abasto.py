@@ -396,6 +396,9 @@ def put_unique(
 # 831 se parte hacia D+2 cuando la tienda lo requiere.
 RECIBO_DOBLE_ROOM_TEMP_SOURCES: tuple[int, ...] = (444, 831)
 RECIBO_DOBLE_SPLIT_SOURCE = 831
+# SOTANO_CEDA: SKUs que en 811 y 834 salen en una TR (Bulk) aparte de la normal.
+SOTANO_CEDA_SOURCES: tuple[int, ...] = (811, 834)
+SOTANO_CEDA_SUFFIX = "SOTANO"
 ROOM_TEMPERATURE = "Room Temperature"
 # Marca (interna) de las líneas de Venom que van en el flujo regular.
 VENOM_REGULAR_FLOW_COLUMN = "VENOM_REGULAR_FLOW"
@@ -838,6 +841,9 @@ class Catalogs:
     # RECIBO_DOBLE: tienda -> máximo de m³ (pallets) por transferencia en D+1.
     # Solo las tiendas listadas pasan por la partición del 831 a D+2.
     recibo_doble: dict[int, float] = field(default_factory=dict)
+    # SOTANO_CEDA (hoja opcional, columna PRODUCT_ID): en 811 y 834 estos SKUs
+    # salen en un Bulk separado del normal.
+    sotano_ceda_skus: set[int] = field(default_factory=set)
     # FARMA bloquea únicamente una combinación destino-SKU. La hoja viene de
     # IMPORTRANGE y puede no estar disponible temporalmente (#REF! en A2).
     farma_block_pairs: set[tuple[int, int]] = field(default_factory=set)
@@ -1013,6 +1019,16 @@ def load_catalogs(
                 config.default_store_capacity_m3,
                 warnings,
             )
+
+        sotano_ceda_skus: set[int] = set()
+        if "SOTANO_CEDA" in workbook.sheetnames:
+            sotano_ceda_skus = {
+                to_id(row["PRODUCT_ID"], "SOTANO_CEDA.PRODUCT_ID", True)
+                for row in iter_sheet_records(
+                    workbook, "SOTANO_CEDA", ["PRODUCT_ID"]
+                )
+            }
+            sotano_ceda_skus.discard(None)
 
         if copernico_paths:
             (
@@ -1409,6 +1425,7 @@ def load_catalogs(
         copernico_unusable_by_reason=copernico_unusable_by_reason,
         globally_blocked_skus=globally_blocked_skus,
         recibo_doble=recibo_doble,
+        sotano_ceda_skus=sotano_ceda_skus,
         farma_block_pairs=farma_block_pairs,
         pilot_store_ids=pilot_store_ids,
         product_catalog=product_catalog,
