@@ -624,6 +624,69 @@ def test_append_insumos_blocks_restricted_skus_outside_whitelist(tmp_path):
     assert summary["lines_blocked_destination_restriction"] == 2
 
 
+def test_toggle_off_frees_only_90532_destination_restriction(tmp_path):
+    catalogs = engine.Catalogs(
+        volume_m3={82126: 0.001, 90532: 0.001},
+        blocked_products=set(),
+        route_cost_blocks=set(),
+        store_priority={129: 1, 200: 1},
+        high_value={},
+        rackeados_444=set(),
+        store_capacity={129: 100.0, 200: 100.0},
+        copernico_unusable_444={},
+        unavailable_stock={},
+        stock_base={
+            (444, 82126): 10_000.0,
+            (444, 90532): 10_000.0,
+        },
+        golden_infaltables=set(),
+        stores={
+            444: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "O444"},
+            129: {"city": "CDMX", "city_norm": "CDMX", "warehouse_name": "STORE PERMITIDO"},
+            200: {"city": "Guadalajara", "city_norm": "GDL", "warehouse_name": "STORE GDL"},
+        },
+        storage={},
+        warnings=[],
+        excluded_products=set(),
+    )
+    result = SimpleNamespace(
+        allocation_rows=[
+            {"WAREHOUSE_DESTINATION": 129, "WAREHOUSE_SOURCE": 444, "RETAIL_ID": 999, "QUANTITY": 1},
+            {"WAREHOUSE_DESTINATION": 200, "WAREHOUSE_SOURCE": 444, "RETAIL_ID": 999, "QUANTITY": 1},
+        ],
+        base_rows=[],
+        warnings=[],
+    )
+    insumos_rows = [
+        {"WAREHOUSE_DESTINATION": 129, "RETAIL_ID": 90532, "QUANTITY": 1050},
+        {"WAREHOUSE_DESTINATION": 200, "RETAIL_ID": 90532, "QUANTITY": 1050},
+        {"WAREHOUSE_DESTINATION": 129, "RETAIL_ID": 82126, "QUANTITY": 1050},
+        {"WAREHOUSE_DESTINATION": 200, "RETAIL_ID": 82126, "QUANTITY": 1050},
+    ]
+
+    bulk_path = tmp_path / "BulkCD_444.csv"
+    engine.write_csv(bulk_path, [], engine.OUTPUT_COLUMNS)
+
+    summary = m.append_insumos_to_bulk_444(
+        [bulk_path], result, catalogs, insumos_rows, (444,), True,
+        restrict_insumo_90532=False,
+    )
+
+    import csv as csv_module
+    with bulk_path.open(newline="", encoding="utf-8-sig") as handle:
+        written_rows = list(csv_module.DictReader(handle))
+    dest_by_sku = {
+        (int(row["WAREHOUSE_DESTINATION"]), int(row["RETAIL_ID"]))
+        for row in written_rows
+        if int(row["RETAIL_ID"]) in (82126, 90532)
+    }
+    assert (129, 90532) in dest_by_sku
+    assert (129, 82126) in dest_by_sku
+    assert (200, 90532) in dest_by_sku
+    assert (200, 82126) not in dest_by_sku
+    assert summary["lines_blocked_destination_restriction"] == 1
+
+
 # --- Nombre + categoría de producto en entregables (hoja DATA) -----------
 
 def test_output_columns_include_product_name_and_category():
