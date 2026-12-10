@@ -628,6 +628,10 @@ INSUMO_ALLOWED_DESTINATIONS: dict[int, frozenset[int]] = {
     }),
 }
 
+# SKUs cuya whitelist de arriba se puede apagar desde el toggle de CODEC
+# «Restringir insumo 90532 a su bloque de tiendas». El 82126 sigue fijo.
+INSUMO_TOGGLEABLE_RESTRICTION_SKUS: frozenset[int] = frozenset({90532})
+
 # Se mantiene el mecanismo para futuras reglas de ciudad, pero 82126 y 90532
 # ya no se filtran por ciudad: su whitelist contiene CDMX, GDL y MTY.
 INSUMO_CITY_RESTRICTIONS: dict[int, frozenset[str]] = {}
@@ -2913,6 +2917,7 @@ def append_insumos_to_bulk_444(
     include_insumos: bool,
     run_date: date | None = None,
     default_m3_per_unit: float = engine.CONFIG.default_m3_per_unit,
+    restrict_insumo_90532: bool = True,
 ) -> dict[str, Any]:
     """Anexa insumos limitados por stock ajustado del 444 y por su MOQ."""
     summary = {
@@ -2958,6 +2963,11 @@ def append_insumos_to_bulk_444(
         if sku in catalogs.excluded_products:
             continue
         allowed_destinations = INSUMO_ALLOWED_DESTINATIONS.get(sku)
+        if (
+            not restrict_insumo_90532
+            and sku in INSUMO_TOGGLEABLE_RESTRICTION_SKUS
+        ):
+            allowed_destinations = None
         if (
             allowed_destinations is not None
             and destination not in allowed_destinations
@@ -7445,6 +7455,7 @@ def execute_planning(
     blocked_cities: tuple[str, ...] = (),
     blocked_storages_by_store: dict[int, Iterable[str]] | None = None,
     include_insumos: bool = True,
+    restrict_insumo_90532: bool = True,
     include_avl_fill: bool = False,
     avl_doh: float = 3.0,
     block_fruver_811: bool = True,
@@ -8882,6 +8893,7 @@ def execute_planning(
             include_insumos,
             run_date,
             config.default_m3_per_unit,
+            restrict_insumo_90532=restrict_insumo_90532,
         )
         # Insumos se anexan después de la escritura inicial; por eso la
         # partición definitiva ocurre aquí, cuando cada Bulk ya está completo.
@@ -12676,6 +12688,16 @@ def render() -> None:
                     "normal desde 444. No consumen tareas."
                 ),
             )
+            restrict_insumo_90532 = st.toggle(
+                "Restringir insumo 90532 a su bloque de tiendas",
+                value=True,
+                help=(
+                    "Activo: el insumo 90532 solo sale a la lista fija de tiendas "
+                    "autorizadas. Apagado: puede salir a cualquier tienda elegible "
+                    "(la que ya recibe producto del 444), con las demás reglas "
+                    "de insumos igual. El 82126 mantiene su restricción."
+                ),
+            )
         with support_center:
             block_fruver_811 = st.toggle(
                 "Bloquear FRUVER desde el origen 811",
@@ -13745,6 +13767,7 @@ def render() -> None:
                     blocked_cities=tuple(selected_blocked_cities),
                     blocked_storages_by_store=blocked_storages_by_store,
                     include_insumos=include_insumos,
+                    restrict_insumo_90532=restrict_insumo_90532,
                     include_avl_fill=include_avl_fill,
                     avl_doh=float(avl_doh),
                     block_fruver_811=block_fruver_811,
