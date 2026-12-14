@@ -133,12 +133,15 @@ def test_missing_category_is_reported_not_silently_ignored():
 
 # --- tope de evacuación ------------------------------------------------------------------------
 
-def test_default_evacuates_the_whole_merma():
-    assert sum(shala_units(run_planning(NATURAL_PLAN)).values()) >= 100
+def test_without_store_cap_evacuates_the_whole_merma():
+    run = run_planning(NATURAL_PLAN, shalashaska_max_doh_per_store=None)
+    assert sum(shala_units(run).values()) >= 100
 
 
 def test_fraction_sends_only_that_share_of_the_merma():
-    run = run_planning(NATURAL_PLAN, shalashaska_evacuation_fraction=0.8)
+    run = run_planning(
+        NATURAL_PLAN, shalashaska_evacuation_fraction=0.8, shalashaska_max_doh_per_store=None
+    )
     s = run["shalashaska"]
     assert s["units_evacuated"] == 80
     assert s["units_held_back_by_fraction"] == 20
@@ -159,3 +162,35 @@ def test_invalid_fraction_is_rejected():
         except ValueError:
             continue
         raise AssertionError(f"debía rechazar {bad}")
+
+
+# --- tope por tienda (lo que alcanza a vender antes de caducar) ---------------------------------
+
+def test_default_cap_limits_a_store_to_what_it_can_sell():
+    # ADU 1, caduca en 7 días: horizonte min(10, 7 − 1) = 6 días → 6 unidades.
+    run = run_planning(NATURAL_PLAN)
+    s = run["shalashaska"]
+    assert sum(shala_units(run).values()) == 6
+    assert s["units_evacuated"] == 6
+    assert s["units_not_placed"] == 94
+    assert any("sin colocar" in w for w in run["warnings"])
+
+
+def test_cap_uses_max_doh_when_expiry_is_far():
+    risk = [(444, 10, 100, 500.0, date(2026, 9, 1), date(2026, 12, 31))]
+    run = run_planning(NATURAL_PLAN, risk=risk, shalashaska_max_doh_per_store=4.0)
+    assert sum(shala_units(run).values()) == 4
+
+
+def test_task_cut_does_not_dump_everything_into_the_surviving_store():
+    # Plan natural en 100 y 101 usa 2 tareas; con max_tasks=3 queda 1 para
+    # Shalashaska: antes todo el SKU caía en una sola tienda.
+    plan = [(100, 11, 5), (101, 11, 5)]
+    capped = run_planning(plan, max_tasks=3)
+    uncapped = run_planning(plan, max_tasks=3, shalashaska_max_doh_per_store=None)
+    assert sum(shala_units(uncapped).values()) >= 100
+    assert len(shala_units(uncapped)) == 1                       # el defecto reproducido
+    assert sum(shala_units(capped).values()) <= 6
+    s = capped["shalashaska"]
+    assert s["skus_truncated_by_tasks"] == 1
+    assert s["units_not_placed_task_limited"] >= 94

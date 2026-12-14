@@ -7534,6 +7534,7 @@ def execute_planning(
     shalashaska_allow_sensitive: bool = False,
     shalashaska_evacuation_fraction: float = 1.0,
     shalashaska_target_doh: float = 7.0,
+    shalashaska_max_doh_per_store: float | None = 10.0,
     include_liquid_engine: bool = False,
     liquid_automatic_tail: bool = True,
     liquid_automatic_tail_origins: set[int] | None = None,
@@ -8445,7 +8446,18 @@ def execute_planning(
                 excluded_categories=(
                     frozenset() if shalashaska_allow_sensitive else SENSITIVE_CATEGORIES
                 ),
+                max_doh_per_store=shalashaska_max_doh_per_store,
             )
+            if shalashaska_summary["units_not_placed"]:
+                result.warnings.append(
+                    "Shalashaska: "
+                    f"{shalashaska_summary['units_not_placed']:,} unidades de merma "
+                    "se quedaron en el origen sin colocar "
+                    f"({shalashaska_summary['units_not_placed_task_limited']:,} u en "
+                    f"{shalashaska_summary['skus_truncated_by_tasks']:,} SKUs "
+                    "limitados por tareas; el resto por el tope de venta por tienda "
+                    "o falta de capacidad)."
+                )
             if shalashaska_summary["sensitive_unclassified"]:
                 result.warnings.append(
                     f"Shalashaska: {shalashaska_summary['sensitive_unclassified']:,} "
@@ -13144,6 +13156,7 @@ def render() -> None:
     shalashaska_extra_cities: list[str] = []
     shalashaska_allow_sensitive = False
     shalashaska_evacuation_fraction = 1.0
+    shalashaska_max_doh_per_store = 10.0
     with st.container(border=True, key="engine_shalashaska_module"):
         include_shalashaska_engine = bool(
             st.session_state["mb_engine_shalashaska_enabled"]
@@ -13224,6 +13237,24 @@ def render() -> None:
                 )
                 if limit_evacuation:
                     shalashaska_evacuation_fraction = float(evacuation_percent) / 100.0
+            shalashaska_max_doh_per_store = float(
+                st.number_input(
+                    "DOH máximo por tienda al evacuar",
+                    min_value=1.0,
+                    max_value=60.0,
+                    value=10.0,
+                    step=1.0,
+                    key="mb_shalashaska_max_doh_per_store",
+                    help=(
+                        "Tope por tienda: recibe como máximo lo que vende en este "
+                        "número de días (o los días a caducidad − 1, lo que sea "
+                        "menor), descontando su stock, incoming y lo ya planeado. "
+                        "Sin ADU, hasta 3 unidades. Lo que no cabe se queda en el "
+                        "origen y se reporta; ya no se concentra en las pocas "
+                        "tiendas que sobreviven a un corte por tareas."
+                    ),
+                )
+            )
             st.caption(
                 "Solo recibe merma una tienda con ROQ positivo de Fountain9 que ya "
                 "recibe del mismo origen: los mínimos (hardcode) no cuentan."
@@ -13915,6 +13946,7 @@ def render() -> None:
                     shalashaska_extra_cities=tuple(shalashaska_extra_cities),
                     shalashaska_allow_sensitive=shalashaska_allow_sensitive,
                     shalashaska_evacuation_fraction=shalashaska_evacuation_fraction,
+                    shalashaska_max_doh_per_store=shalashaska_max_doh_per_store,
                     cover_fountain9_hardcodes=cover_fountain9_hardcodes,
                     hardcode_zero_total=hardcode_zero_total,
                     hardcode_inventory_below_demand=hardcode_inventory_below_demand,

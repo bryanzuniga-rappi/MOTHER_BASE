@@ -82,9 +82,15 @@ def build_workbook_bytes(
     for name, headers in EMPTY_SHEETS.items():
         sheet(name, headers, extra_rows.get(name, ()))
     all_stores = {origin: "CDMX", **stores}
+    # SHARE vive en TIENDA; ``extra_rows["SHARE_VENTAS"]`` (tienda, share) se
+    # conserva como atajo para las pruebas que ya lo pasaban.
+    share_by_store = {int(row[0]): row[1] for row in extra_rows.get("SHARE_VENTAS", ())}
     sheet(
-        "TIENDA", ["CITY", "WAREHOUSE_ID", "WAREHOUSE_NAME"],
-        ((city, store, f"S{store}") for store, city in all_stores.items()),
+        "TIENDA", ["CITY", "WAREHOUSE_ID", "WAREHOUSE_NAME", "SHARE"],
+        (
+            (city, store, f"S{store}", share_by_store.get(store, 1.0))
+            for store, city in all_stores.items()
+        ),
     )
     sheet(
         "CATALOGO", ["WAREHOUSE_ID", "PRODUCT_ID", "ADU"],
