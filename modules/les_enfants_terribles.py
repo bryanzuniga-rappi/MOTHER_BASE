@@ -131,7 +131,9 @@ def codec_origin_parameter_defaults(
     return {
         "xdock_profile": xdock_profile,
         "minimum_positive_quantity": 1 if xdock_profile else 2,
-        "net_transfer_max": 1.0 if xdock_profile else 3.0,
+        # Net transfer bajo = estrictamente menor a 2 unidades (todos los perfiles).
+        "net_transfer_max": 2.0,
+        "net_transfer_doh": 3.0,
         "destination_stock_below": 2.0 if xdock_profile else 3.0,
         "doh_target": 1.5 if xdock_profile else 3.0,
     }
@@ -382,12 +384,12 @@ ALEPH_MAX_AGE_HOURS = {
 
 DEMAND_RULE_LABELS = {
     "MOV_MINIMO_3": "ROQ POSITIVO",
-    "HARDCODE_4_CERO_TOTAL": "FORECAST 0 · FORZADO A 4",
+    "HARDCODE_4_CERO_TOTAL": "FORECAST 0 · FORZADO AL MÍNIMO",
     "HARDCODE_3_INVENTARIO_MENOR_DEMANDA": "ROQ 0 · INVENTARIO MENOR A DEMANDA",
     "SIN_DEMANDA": "SIN RECOMENDACIÓN",
     "AVL_DOH": "COBERTURA AVL POR DOH",
     "PREVENTIVO_DOH": "BLINDAJE PREVENTIVO POR DOH",
-    "HARDCODE_3_NET_TRANSFER_BAJO": "NET TRANSFER BAJO · FORZADO A 3",
+    "HARDCODE_3_NET_TRANSFER_BAJO": "NET TRANSFER BAJO · BRECHA A DOH OBJETIVO",
 }
 
 MANUAL_FORECAST_ZERO_RULES = frozenset(
@@ -1703,7 +1705,7 @@ def consolidate_plan_files(
     *,
     use_extra_mov_columns: bool = True,
     net_transfer_rule_enabled: bool = True,
-    net_transfer_max: float = 3.0,
+    net_transfer_max: float = 2.0,
     destination_stock_below: float = 3.0,
 ) -> tuple[Path, dict[tuple[int, int], dict[str, Any]], dict[str, Any]]:
     """Suma archivos y produce el CSV canónico que consume el motor."""
@@ -1962,7 +1964,7 @@ def consolidate_plan_files(
             zero_total_rule = math.isclose(demand, 0.0, abs_tol=1e-9) and math.isclose(opening, 0.0, abs_tol=1e-9)
             net_transfer_rule = (
                 net_transfer_rule_enabled and roq_input <= 0
-                and net_transfer <= net_transfer_max
+                and net_transfer < net_transfer_max
                 and destination_stock < destination_stock_below
                 and not zero_total_rule and not (opening < demand)
             )
@@ -3973,6 +3975,26 @@ def classify_no_recommendation_reason(row: dict[str, Any]) -> str:
     # positiva. Si alguna fuente inconsistente la deja llegar a esta tabla, no
     # la maquillamos como una transferencia cubierta.
     return "DÉFICIT SIN RECOMENDACIÓN · REVISAR COBERTURA"
+
+
+def net_transfer_doh_target(
+    adu: float,
+    stock: float,
+    incoming: float,
+    target_doh: float = 3.0,
+) -> int:
+    """Cantidad de la regla de net transfer bajo: brecha a ``target_doh`` días.
+
+    La posición es stock + incoming. Con ADU: ceil(ADU × DOH − posición), que
+    es al menos 1 mientras exista brecha y 0 si la posición ya cubre. Sin ADU
+    solo se manda 1 unidad cuando la tienda está en cero de posición: sin
+    demanda conocida y con algo de inventario no hay riesgo que blindar.
+    """
+    position = max(float(stock), 0.0) + max(float(incoming), 0.0)
+    if adu <= 0:
+        return 1 if position <= 1e-9 else 0
+    gap = adu * float(target_doh) - position
+    return int(math.ceil(gap - 1e-9)) if gap > 1e-9 else 0
 
 
 def hardcode_target_with_incoming(
@@ -7501,7 +7523,8 @@ def execute_planning(
     hardcode_zero_total: bool = True,
     hardcode_inventory_below_demand: bool = True,
     hardcode_low_net_transfer: bool = True,
-    net_transfer_max: float = 3.0,
+    net_transfer_doh: float = 3.0,
+    net_transfer_max: float = 2.0,
     destination_stock_below: float = 3.0,
     raise_small_roq_to_minimum: bool = True,
     use_extra_mov_columns: bool = True,
@@ -8091,12 +8114,37 @@ def execute_planning(
         ]
         hardcode_incoming_adjusted = [0]
         hardcode_incoming_units_saved = [0]
+        net_transfer_keys = {
+            (int(row["WAREHOUSE_DESTINATION"]), int(row["RETAIL_ID"]))
+            for row in engine_plan_rows
+            if row.get("ES_MANUAL_FORECAST_ZERO") and row.get("NET_TRANSFER_HARDCODE_3")
+        }
+        net_transfer_adu = (
+            resolve_adu_with_city_fallback(
+                ensure_catalog_rows(), catalogs, net_transfer_keys
+            )[0]
+            if net_transfer_keys
+            else {}
+        )
+        net_transfer_cases = [0, 0]  # casos con envío, unidades
         for row in engine_plan_rows:
             base_target, base_rule = engine.calculate_target_quantity(row, config)
             executed = naked_executed.get(
                 (int(row["WAREHOUSE_DESTINATION"]), int(row["RETAIL_ID"])), 0
             )
-            if row.get("ES_MANUAL_FORECAST_ZERO"):
+            if row.get("ES_MANUAL_FORECAST_ZERO") and row.get("NET_TRANSFER_HARDCODE_3"):
+                net_key = (int(row["WAREHOUSE_DESTINATION"]), int(row["RETAIL_ID"]))
+                base_target = net_transfer_doh_target(
+                    float(net_transfer_adu.get(net_key, 0.0)),
+                    float(row.get("CURRENT_INVENTORY", 0) or 0),
+                    float(catalogs.incoming_stock.get(net_key, 0.0) or 0.0),
+                    float(net_transfer_doh),
+                )
+                base_rule = "HARDCODE_3_NET_TRANSFER_BAJO"
+                if base_target > 0:
+                    net_transfer_cases[0] += 1
+                    net_transfer_cases[1] += base_target
+            elif row.get("ES_MANUAL_FORECAST_ZERO"):
                 incoming_units = max(
                     float(
                         catalogs.incoming_stock.get(
@@ -8127,6 +8175,14 @@ def execute_planning(
         result = engine.plan_transfers(
             engine_plan_rows, catalogs, config, initial_result=naked_result
         )
+        if net_transfer_keys:
+            result.warnings.append(
+                "Net transfer bajo: "
+                f"{len(net_transfer_keys):,} tienda-SKU en riesgo; "
+                f"{net_transfer_cases[0]:,} con brecha a {net_transfer_doh:g} DOH "
+                f"({net_transfer_cases[1]:,} u; la regla anterior mandaba 3 u fijas "
+                f"por caso)."
+            )
         if hardcode_incoming_adjusted[0]:
             result.warnings.append(
                 "Mínimos de Otacon ajustados por incoming: "
@@ -12508,6 +12564,7 @@ def render() -> None:
                             "minimum_positive_quantity"
                         ],
                         "mb_net_transfer_max": origin_defaults["net_transfer_max"],
+                        "mb_net_transfer_doh": origin_defaults["net_transfer_doh"],
                         "mb_destination_stock_below": origin_defaults[
                             "destination_stock_below"
                         ],
@@ -12829,6 +12886,7 @@ def render() -> None:
             hardcode_inventory_below_demand = True
             hardcode_low_net_transfer = True
             net_transfer_max = float(origin_defaults["net_transfer_max"])
+            net_transfer_doh = float(origin_defaults["net_transfer_doh"])
             destination_stock_below = float(origin_defaults["destination_stock_below"])
             raise_small_roq_to_minimum = True
             use_extra_mov_columns = True
@@ -12890,7 +12948,8 @@ def render() -> None:
                         value=True,
                         help=(
                             "Regla HARDCODE_3_NET_TRANSFER_BAJO: ROQ no positivo, "
-                            "net transfer bajo y poco stock en destino."
+                            "net transfer bajo y poco stock en destino. Manda la brecha "
+                            "a N días de inventario, no una cantidad fija."
                         ),
                     )
                 if hardcode_low_net_transfer:
@@ -12899,12 +12958,12 @@ def render() -> None:
                         st.session_state.setdefault("mb_net_transfer_max", float(origin_defaults["net_transfer_max"]))
                         net_transfer_max = float(
                             st.number_input(
-                                "Umbral máximo de net transfer (unidades)",
+                                "Net transfer menor a (unidades)",
                                 min_value=0.0,
                                 max_value=50.0,
                                 step=1.0,
                                 key="mb_net_transfer_max",
-                                help="La regla aplica cuando el net transfer es menor o igual a este umbral.",
+                                help="La regla aplica cuando el net transfer es estrictamente menor a este valor.",
                             )
                         )
                     with net_right:
@@ -12919,6 +12978,21 @@ def render() -> None:
                                 help="La regla aplica cuando el inventario en destino es estrictamente menor a este umbral.",
                             )
                         )
+                    st.session_state.setdefault("mb_net_transfer_doh", float(origin_defaults["net_transfer_doh"]))
+                    net_transfer_doh = float(
+                        st.number_input(
+                            "DOH objetivo del net transfer bajo",
+                            min_value=0.5,
+                            max_value=30.0,
+                            step=0.5,
+                            key="mb_net_transfer_doh",
+                            help=(
+                                "Cantidad = ADU × DOH − (stock + incoming), redondeada "
+                                "hacia arriba. Sin ADU solo manda 1 unidad si la tienda "
+                                "está en cero de stock e incoming."
+                            ),
+                        )
+                    )
     
         include_avl_fill = False
         include_preventive_fill = False
@@ -13845,6 +13919,7 @@ def render() -> None:
                     hardcode_zero_total=hardcode_zero_total,
                     hardcode_inventory_below_demand=hardcode_inventory_below_demand,
                     hardcode_low_net_transfer=hardcode_low_net_transfer,
+                    net_transfer_doh=net_transfer_doh,
                     net_transfer_max=net_transfer_max,
                     destination_stock_below=destination_stock_below,
                     raise_small_roq_to_minimum=raise_small_roq_to_minimum,
