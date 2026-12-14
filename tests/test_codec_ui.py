@@ -60,7 +60,7 @@ def test_global_toggles_reach_the_engine():
 def test_naked_controls_reach_the_engine():
     k = kwargs_for()
     assert (k["hardcode_zero_total"], k["hardcode_inventory_below_demand"], k["hardcode_low_net_transfer"]) == (True, True, True)
-    assert (k["net_transfer_max"], k["destination_stock_below"]) == (3.0, 3.0)
+    assert (k["net_transfer_max"], k["destination_stock_below"]) == (2.0, 3.0)
     assert k["raise_small_roq_to_minimum"] is True and k["use_extra_mov_columns"] is True
     k = kwargs_for({
         "Cubrir inventario menor a la demanda": False, "Net transfer máximo (unidades)": 5.0,
@@ -76,7 +76,7 @@ def test_811_and_834_activate_cross_docking_parameters():
         force_toggles=True,
     )
     assert k["minimum_positive_quantity"] == 1
-    assert (k["net_transfer_max"], k["destination_stock_below"]) == (1.0, 2.0)
+    assert (k["net_transfer_max"], k["destination_stock_below"]) == (2.0, 2.0)
     assert k["avl_doh"] == 1.5
     assert k["special_doh_targets"] == {
         "INFALTABLE": 1.5,

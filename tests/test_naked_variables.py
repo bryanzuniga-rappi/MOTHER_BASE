@@ -41,8 +41,15 @@ def sent(run, key=(100, 10)):
 # --- 3 reglas de hardcode por separado ---------------------------------------------------
 
 def test_each_hardcode_rule_sends_the_minimum_by_default():
-    for row in (ZERO_TOTAL, BELOW_DEMAND, LOW_NET_TRANSFER):
+    for row in (ZERO_TOTAL, BELOW_DEMAND):
         assert sent(run_planning([row])) == 4, row
+    # Net transfer bajo ya no manda el mínimo: manda la brecha a 3 DOH
+    # (ADU del fixture = 1 → 3 unidades con stock 0).
+    assert sent(run_planning([LOW_NET_TRANSFER])) == 3
+    assert sent(run_planning([LOW_NET_TRANSFER], net_transfer_doh=2.0)) == 2
+    # Sin ADU y con stock 0 manda una sola unidad.
+    no_adu = build_workbook_bytes(STORES, SKUS, adu=0.0)
+    assert sent(run_planning([LOW_NET_TRANSFER], database_bytes=no_adu)) == 1
 
 
 def test_zero_total_rule_toggle():
@@ -70,8 +77,9 @@ def test_master_toggle_off_disables_all_three_including_net_transfer():
 
 def test_net_transfer_threshold_is_configurable():
     high_net = (100, 10, 0, 2, 5, 5)
-    assert sent(run_planning([high_net])) == 0                         # 5 > 3
-    assert sent(run_planning([high_net], net_transfer_max=5.0)) == 4   # 5 <= 5
+    assert sent(run_planning([high_net])) == 0                         # 5 no es < 2
+    assert sent(run_planning([high_net], net_transfer_max=5.0)) == 0   # 5 no es < 5
+    assert sent(run_planning([high_net], net_transfer_max=6.0)) == 3   # 5 < 6
 
 
 def test_destination_stock_threshold_is_configurable():
