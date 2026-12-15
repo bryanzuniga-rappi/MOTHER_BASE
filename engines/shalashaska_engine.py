@@ -99,6 +99,8 @@ def empty_shalashaska_summary(enabled: bool) -> dict[str, Any]:
         "units_not_placed_task_limited": 0,
         "skus_truncated_by_tasks": 0,
         "max_doh_per_store": None,
+        "max_store_share": None,
+        "units_held_by_concentration_cap": 0,
         "allowed_cities": [],
         "evacuation_fraction": 1.0,
     }
@@ -319,6 +321,7 @@ def apply_shalashaska_engine(
     excluded_categories: frozenset[str] = frozenset(),
     max_doh_per_store: float | None = None,
     no_adu_max_units: int = 3,
+    max_store_share: float | None = None,
 ) -> dict[str, Any]:
     """Evacúa inventario próximo a caducar sin rebasar restricciones globales.
 
@@ -338,6 +341,12 @@ def apply_shalashaska_engine(
     queda en el origen y se reporta (units_not_placed); nunca se concentra en
     las pocas tiendas que sobreviven a un corte por tareas.
     no_adu_max_units: tope para tiendas sin ADU (descontando su posición).
+    max_store_share: tope de concentración. Ninguna tienda recibe más de esta
+    fracción de las unidades evacuables de un SKU, salvo que haya tan pocas
+    tiendas elegibles que se necesite más para repartirlo (mínimo 1/N con N
+    tiendas elegibles). Se calcula sobre las tiendas elegibles ANTES de recortar
+    por tareas, así un corte por tareas no puede volcar todo el SKU en la
+    tienda que sobrevive. None desactiva el tope.
     """
     if target_doh <= 0:
         raise ValueError("Shalashaska: el DOH objetivo debe ser mayor a cero.")
@@ -347,6 +356,7 @@ def apply_shalashaska_engine(
     summary["tasks_before"] = result.tasks_used
     summary["evacuation_fraction"] = float(evacuation_fraction)
     summary["max_doh_per_store"] = max_doh_per_store
+    summary["max_store_share"] = max_store_share
     summary["allowed_cities"] = sorted(allowed_cities) if allowed_cities is not None else []
     non_natural_keys = non_natural_keys or set()
 
@@ -634,8 +644,19 @@ def apply_shalashaska_engine(
             summary["units_not_placed_task_limited"] += available
             continue
 
+        concentration_cap = None
+        if max_store_share is not None and options:
+            concentration_cap = max(
+                int(math.ceil(available * float(max_store_share) - 1e-9)),
+                int(math.ceil(available / len(options) - 1e-9)),
+                1,
+            )
         capacity_left = {
-            option["destination"]: int(option["capacity_units"])
+            option["destination"]: (
+                min(int(option["capacity_units"]), concentration_cap)
+                if concentration_cap is not None
+                else int(option["capacity_units"])
+            )
             for option in selected_options
         }
         days_to_expiry = max((candidate["EXPIRATION_DATE"] - run_date).days, 1)

@@ -16,12 +16,12 @@ RISK = [(444, 10, 100, 500.0, date(2026, 9, 1), date(2026, 10, 12))]
 SHARES = [(100, 0.4), (200, 0.3), (300, 0.3)]
 
 
-def run_planning(plan, *, risk=RISK, categories=None, **overrides):
+def run_planning(plan, *, risk=RISK, categories=None, stores=None, **overrides):
     extra = {"POR_MERMAR": risk, "SHARE_VENTAS": SHARES}
     kwargs = dict(
         uploaded_copernico=[],
         uploaded_plans=[FakeUpload("plan.csv", build_plan_csv_bytes(plan))],
-        database_bytes=build_workbook_bytes(STORES, SKUS, extra_rows=extra, categories=categories),
+        database_bytes=build_workbook_bytes(stores or STORES, SKUS, extra_rows=extra, categories=categories),
         origins=(444,),
         max_tasks=1000,
         run_date=DAY,
@@ -164,33 +164,40 @@ def test_invalid_fraction_is_rejected():
         raise AssertionError(f"debía rechazar {bad}")
 
 
-# --- tope por tienda (lo que alcanza a vender antes de caducar) ---------------------------------
+# --- tope de concentración por tienda ------------------------------------------------------------
 
-def test_default_cap_limits_a_store_to_what_it_can_sell():
-    # ADU 1, caduca en 7 días: horizonte min(10, 7 − 1) = 6 días → 6 unidades.
-    run = run_planning(NATURAL_PLAN)
-    s = run["shalashaska"]
-    assert sum(shala_units(run).values()) == 6
-    assert s["units_evacuated"] == 6
-    assert s["units_not_placed"] == 94
-    assert any("sin colocar" in w for w in run["warnings"])
+CDMX4 = {100: "CDMX", 101: "CDMX", 102: "CDMX", 103: "CDMX"}
+PLAN4 = [(100, 11, 5), (101, 11, 5), (102, 11, 5), (103, 11, 5)]
 
 
-def test_cap_uses_max_doh_when_expiry_is_far():
-    risk = [(444, 10, 100, 500.0, date(2026, 9, 1), date(2026, 12, 31))]
-    run = run_planning(NATURAL_PLAN, risk=risk, shalashaska_max_doh_per_store=4.0)
-    assert sum(shala_units(run).values()) == 4
+def test_default_spreads_the_merma_across_eligible_stores():
+    run = run_planning(PLAN4, stores=CDMX4, shalashaska_max_store_share=0.25)
+    units = shala_units(run)
+    assert sum(units.values()) == 100
+    assert max(units.values()) <= 25
+    assert len(units) == 4
+
+
+def test_without_concentration_cap_one_store_can_take_it_all():
+    run = run_planning(PLAN4, stores=CDMX4, shalashaska_max_store_share=None, max_tasks=1000)
+    assert sum(shala_units(run).values()) >= 100
 
 
 def test_task_cut_does_not_dump_everything_into_the_surviving_store():
-    # Plan natural en 100 y 101 usa 2 tareas; con max_tasks=3 queda 1 para
-    # Shalashaska: antes todo el SKU caía en una sola tienda.
-    plan = [(100, 11, 5), (101, 11, 5)]
-    capped = run_planning(plan, max_tasks=3)
-    uncapped = run_planning(plan, max_tasks=3, shalashaska_max_doh_per_store=None)
-    assert sum(shala_units(uncapped).values()) >= 100
-    assert len(shala_units(uncapped)) == 1                       # el defecto reproducido
-    assert sum(shala_units(capped).values()) <= 6
+    # 4 tiendas elegibles; con max_tasks=5 el plan natural usa 4 y queda 1
+    # tarea para Shalashaska: antes todo el SKU caía en una sola tienda.
+    uncapped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=None)
+    capped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=0.25)
+    assert max(shala_units(uncapped).values()) >= 90           # el defecto reproducido
+    assert max(shala_units(capped).values()) <= 25
     s = capped["shalashaska"]
     assert s["skus_truncated_by_tasks"] == 1
-    assert s["units_not_placed_task_limited"] >= 94
+    assert s["units_not_placed_task_limited"] > 0
+    assert s["units_not_placed"] > 0
+    assert any("sin colocar" in w for w in capped["warnings"])
+
+
+def test_single_eligible_store_still_receives_the_whole_merma():
+    # Con 1 sola tienda elegible el mínimo es 1/N = 100%: no hay a dónde repartir.
+    run = run_planning(NATURAL_PLAN[:1], stores={100: "CDMX"}, shalashaska_max_store_share=0.25)
+    assert sum(shala_units(run).values()) >= 100
