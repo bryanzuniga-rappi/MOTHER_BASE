@@ -186,8 +186,10 @@ def test_without_concentration_cap_one_store_can_take_it_all():
 def test_task_cut_does_not_dump_everything_into_the_surviving_store():
     # 4 tiendas elegibles; con max_tasks=5 el plan natural usa 4 y queda 1
     # tarea para Shalashaska: antes todo el SKU caía en una sola tienda.
-    uncapped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=None)
-    capped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=0.25)
+    uncapped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=None,
+                            shalashaska_task_limited_max_doh=None)
+    capped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=0.25,
+                          shalashaska_task_limited_max_doh=None)
     assert max(shala_units(uncapped).values()) >= 90           # el defecto reproducido
     assert max(shala_units(capped).values()) <= 25
     s = capped["shalashaska"]
@@ -201,3 +203,22 @@ def test_single_eligible_store_still_receives_the_whole_merma():
     # Con 1 sola tienda elegible el mínimo es 1/N = 100%: no hay a dónde repartir.
     run = run_planning(NATURAL_PLAN[:1], stores={100: "CDMX"}, shalashaska_max_store_share=0.25)
     assert sum(shala_units(run).values()) >= 100
+
+
+def test_task_cut_never_sends_more_than_the_doh_cap_to_a_store():
+    # ADU 1, tope 21 DOH: con tareas cortadas ninguna tienda pasa de 21 u,
+    # aunque el % por tienda (100 %) permitiría las 100.
+    run = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=None,
+                       shalashaska_task_limited_max_doh=21.0)
+    units = shala_units(run)
+    assert units and max(units.values()) <= 21
+    s = run["shalashaska"]
+    assert s["skus_capped_by_task_doh"] == 1
+    assert s["units_not_placed_task_limited"] > 0
+
+
+def test_doh_cap_does_not_apply_when_tasks_are_enough():
+    run = run_planning(PLAN4, stores=CDMX4, max_tasks=1000, shalashaska_max_store_share=None,
+                       shalashaska_task_limited_max_doh=21.0)
+    assert sum(shala_units(run).values()) >= 100
+    assert run["shalashaska"]["skus_capped_by_task_doh"] == 0

@@ -7536,6 +7536,7 @@ def execute_planning(
     shalashaska_target_doh: float = 7.0,
     shalashaska_max_doh_per_store: float | None = None,
     shalashaska_max_store_share: float | None = 0.25,
+    shalashaska_task_limited_max_doh: float | None = 21.0,
     include_liquid_engine: bool = False,
     liquid_automatic_tail: bool = True,
     liquid_automatic_tail_origins: set[int] | None = None,
@@ -8449,6 +8450,7 @@ def execute_planning(
                 ),
                 max_doh_per_store=shalashaska_max_doh_per_store,
                 max_store_share=shalashaska_max_store_share,
+                task_limited_max_doh=shalashaska_task_limited_max_doh,
             )
             if shalashaska_summary["units_not_placed"]:
                 result.warnings.append(
@@ -8458,7 +8460,7 @@ def execute_planning(
                     f"({shalashaska_summary['units_not_placed_task_limited']:,} u en "
                     f"{shalashaska_summary['skus_truncated_by_tasks']:,} SKUs "
                     "limitados por tareas; el resto por el tope de concentración por "
-                    "tienda o falta de capacidad)."
+                    "tienda, el tope DOH por corte de tareas o falta de capacidad)."
                 )
             if shalashaska_summary["sensitive_unclassified"]:
                 result.warnings.append(
@@ -13160,6 +13162,7 @@ def render() -> None:
     shalashaska_evacuation_fraction = 1.0
     shalashaska_max_doh_per_store = None
     shalashaska_max_store_share = 0.25
+    shalashaska_task_limited_max_doh = 21.0
     with st.container(border=True, key="engine_shalashaska_module"):
         include_shalashaska_engine = bool(
             st.session_state["mb_engine_shalashaska_enabled"]
@@ -13260,6 +13263,24 @@ def render() -> None:
             ) / 100.0
             if shalashaska_max_store_share >= 1.0:
                 shalashaska_max_store_share = None
+            shalashaska_task_limited_max_doh = float(
+                st.number_input(
+                    "Máximo DOH por tienda si se corta por tareas",
+                    min_value=0,
+                    max_value=120,
+                    value=21,
+                    step=1,
+                    key="mb_shalashaska_task_limited_max_doh",
+                    help=(
+                        "Solo aplica a un SKU cuando faltan tareas para abrir todas "
+                        "sus tiendas: ninguna tienda recibe más de ADU × DOH menos su "
+                        "inventario e incoming (sin ADU, hasta 3 u). Lo que no cabe se "
+                        "queda en el origen y se reporta. 0 = sin tope."
+                    ),
+                )
+            )
+            if shalashaska_task_limited_max_doh <= 0:
+                shalashaska_task_limited_max_doh = None
             st.caption(
                 "Solo recibe merma una tienda con ROQ positivo de Fountain9 que ya "
                 "recibe del mismo origen: los mínimos (hardcode) no cuentan."
@@ -13953,6 +13974,7 @@ def render() -> None:
                     shalashaska_evacuation_fraction=shalashaska_evacuation_fraction,
                     shalashaska_max_doh_per_store=shalashaska_max_doh_per_store,
                     shalashaska_max_store_share=shalashaska_max_store_share,
+                    shalashaska_task_limited_max_doh=shalashaska_task_limited_max_doh,
                     cover_fountain9_hardcodes=cover_fountain9_hardcodes,
                     hardcode_zero_total=hardcode_zero_total,
                     hardcode_inventory_below_demand=hardcode_inventory_below_demand,
