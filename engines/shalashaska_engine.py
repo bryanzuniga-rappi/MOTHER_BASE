@@ -100,6 +100,8 @@ def empty_shalashaska_summary(enabled: bool) -> dict[str, Any]:
         "skus_truncated_by_tasks": 0,
         "max_doh_per_store": None,
         "max_store_share": None,
+        "task_limited_max_doh": None,
+        "skus_capped_by_task_doh": 0,
         "units_held_by_concentration_cap": 0,
         "allowed_cities": [],
         "evacuation_fraction": 1.0,
@@ -322,6 +324,7 @@ def apply_shalashaska_engine(
     max_doh_per_store: float | None = None,
     no_adu_max_units: int = 3,
     max_store_share: float | None = None,
+    task_limited_max_doh: float | None = None,
 ) -> dict[str, Any]:
     """Evacúa inventario próximo a caducar sin rebasar restricciones globales.
 
@@ -347,6 +350,11 @@ def apply_shalashaska_engine(
     tiendas elegibles). Se calcula sobre las tiendas elegibles ANTES de recortar
     por tareas, así un corte por tareas no puede volcar todo el SKU en la
     tienda que sobrevive. None desactiva el tope.
+    task_limited_max_doh: solo cuando un SKU se corta por tareas, ninguna tienda
+    recibe más de lo que cubre este DOH (ADU × DOH − inventario − incoming; sin
+    ADU, no_adu_max_units). Con pocas tareas el % por tienda aún permite miles de
+    piezas en un destino; este tope es absoluto. Lo que no cabe se queda en el
+    origen y se reporta. None lo desactiva.
     """
     if target_doh <= 0:
         raise ValueError("Shalashaska: el DOH objetivo debe ser mayor a cero.")
@@ -357,6 +365,7 @@ def apply_shalashaska_engine(
     summary["evacuation_fraction"] = float(evacuation_fraction)
     summary["max_doh_per_store"] = max_doh_per_store
     summary["max_store_share"] = max_store_share
+    summary["task_limited_max_doh"] = task_limited_max_doh
     summary["allowed_cities"] = sorted(allowed_cities) if allowed_cities is not None else []
     non_natural_keys = non_natural_keys or set()
 
@@ -583,6 +592,15 @@ def apply_shalashaska_engine(
             )
             current_doh = current_inventory / adu if adu > 0 else math.inf
             allocation_key = (source, destination, sku)
+            if adu > 0:
+                doh_units = int(
+                    math.ceil(
+                        max(adu * float(task_limited_max_doh or 0) - current_inventory, 0.0)
+                        - 1e-9
+                    )
+                )
+            else:
+                doh_units = int(max(no_adu_max_units - math.floor(current_inventory), 0))
             if max_doh_per_store is not None:
                 horizon_days = min(
                     float(max_doh_per_store), max(days_to_expiry_option - 1, 1)
@@ -616,6 +634,7 @@ def apply_shalashaska_engine(
                     "current_doh": current_doh,
                     "capacity": capacity,
                     "capacity_units": capacity_units,
+                    "doh_units": doh_units,
                     "existing_task": allocation_key in existing_allocations,
                 }
             )
@@ -629,13 +648,21 @@ def apply_shalashaska_engine(
         new_options = [option for option in options if not option["existing_task"]]
         task_slots = max(config.max_tasks - result.tasks_used, 0)
         truncated_by_tasks = len(new_options) > task_slots
+        doh_cap_active = truncated_by_tasks and task_limited_max_doh is not None
+
+        def _absorb(option):
+            units = int(option["capacity_units"])
+            return min(units, int(option["doh_units"])) if doh_cap_active else units
+
         if truncated_by_tasks:
             # Tareas escasas: se abren primero las tiendas que absorben más
             # unidades por tarea (prioridad como desempate), en vez de las
-            # primeras por prioridad.
-            new_options.sort(
-                key=lambda option: (-int(option["capacity_units"]), *_priority_key(option))
-            )
+            # primeras por prioridad. Con tope DOH, una tienda que ya no
+            # absorbe nada no gasta una tarea.
+            if doh_cap_active:
+                new_options = [o for o in new_options if _absorb(o) > 0]
+                summary["skus_capped_by_task_doh"] += 1
+            new_options.sort(key=lambda option: (-_absorb(option), *_priority_key(option)))
             summary["skus_truncated_by_tasks"] += 1
         selected_options = existing_options + new_options[:task_slots]
         if not selected_options:
@@ -653,9 +680,9 @@ def apply_shalashaska_engine(
             )
         capacity_left = {
             option["destination"]: (
-                min(int(option["capacity_units"]), concentration_cap)
+                min(_absorb(option), concentration_cap)
                 if concentration_cap is not None
-                else int(option["capacity_units"])
+                else _absorb(option)
             )
             for option in selected_options
         }
