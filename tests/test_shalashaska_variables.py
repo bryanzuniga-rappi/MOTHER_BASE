@@ -16,12 +16,12 @@ RISK = [(444, 10, 100, 500.0, date(2026, 9, 1), date(2026, 10, 12))]
 SHARES = [(100, 0.4), (200, 0.3), (300, 0.3)]
 
 
-def run_planning(plan, *, risk=RISK, categories=None, **overrides):
+def run_planning(plan, *, risk=RISK, categories=None, stores=None, **overrides):
     extra = {"POR_MERMAR": risk, "SHARE_VENTAS": SHARES}
     kwargs = dict(
         uploaded_copernico=[],
         uploaded_plans=[FakeUpload("plan.csv", build_plan_csv_bytes(plan))],
-        database_bytes=build_workbook_bytes(STORES, SKUS, extra_rows=extra, categories=categories),
+        database_bytes=build_workbook_bytes(stores or STORES, SKUS, extra_rows=extra, categories=categories),
         origins=(444,),
         max_tasks=1000,
         run_date=DAY,
@@ -133,12 +133,15 @@ def test_missing_category_is_reported_not_silently_ignored():
 
 # --- tope de evacuación ------------------------------------------------------------------------
 
-def test_default_evacuates_the_whole_merma():
-    assert sum(shala_units(run_planning(NATURAL_PLAN)).values()) >= 100
+def test_without_store_cap_evacuates_the_whole_merma():
+    run = run_planning(NATURAL_PLAN, shalashaska_max_doh_per_store=None)
+    assert sum(shala_units(run).values()) >= 100
 
 
 def test_fraction_sends_only_that_share_of_the_merma():
-    run = run_planning(NATURAL_PLAN, shalashaska_evacuation_fraction=0.8)
+    run = run_planning(
+        NATURAL_PLAN, shalashaska_evacuation_fraction=0.8, shalashaska_max_doh_per_store=None
+    )
     s = run["shalashaska"]
     assert s["units_evacuated"] == 80
     assert s["units_held_back_by_fraction"] == 20
@@ -159,3 +162,42 @@ def test_invalid_fraction_is_rejected():
         except ValueError:
             continue
         raise AssertionError(f"debía rechazar {bad}")
+
+
+# --- tope de concentración por tienda ------------------------------------------------------------
+
+CDMX4 = {100: "CDMX", 101: "CDMX", 102: "CDMX", 103: "CDMX"}
+PLAN4 = [(100, 11, 5), (101, 11, 5), (102, 11, 5), (103, 11, 5)]
+
+
+def test_default_spreads_the_merma_across_eligible_stores():
+    run = run_planning(PLAN4, stores=CDMX4, shalashaska_max_store_share=0.25)
+    units = shala_units(run)
+    assert sum(units.values()) == 100
+    assert max(units.values()) <= 25
+    assert len(units) == 4
+
+
+def test_without_concentration_cap_one_store_can_take_it_all():
+    run = run_planning(PLAN4, stores=CDMX4, shalashaska_max_store_share=None, max_tasks=1000)
+    assert sum(shala_units(run).values()) >= 100
+
+
+def test_task_cut_does_not_dump_everything_into_the_surviving_store():
+    # 4 tiendas elegibles; con max_tasks=5 el plan natural usa 4 y queda 1
+    # tarea para Shalashaska: antes todo el SKU caía en una sola tienda.
+    uncapped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=None)
+    capped = run_planning(PLAN4, stores=CDMX4, max_tasks=5, shalashaska_max_store_share=0.25)
+    assert max(shala_units(uncapped).values()) >= 90           # el defecto reproducido
+    assert max(shala_units(capped).values()) <= 25
+    s = capped["shalashaska"]
+    assert s["skus_truncated_by_tasks"] == 1
+    assert s["units_not_placed_task_limited"] > 0
+    assert s["units_not_placed"] > 0
+    assert any("sin colocar" in w for w in capped["warnings"])
+
+
+def test_single_eligible_store_still_receives_the_whole_merma():
+    # Con 1 sola tienda elegible el mínimo es 1/N = 100%: no hay a dónde repartir.
+    run = run_planning(NATURAL_PLAN[:1], stores={100: "CDMX"}, shalashaska_max_store_share=0.25)
+    assert sum(shala_units(run).values()) >= 100
