@@ -3270,6 +3270,124 @@ def split_bulk_csvs_by_destination(
 
 
 
+MERMA_TRACE_PREFIX = "Trazabilidad_Merma_"
+MERMA_TRACE_COLUMNS = [
+    "WAREHOUSE_SOURCE", "RETAIL_ID", "PRODUCT_NAME", "FECHA_LLEGADA",
+    "FECHA_CADUCIDAD", "DIAS_A_CADUCIDAD", "UNIDADES_EN_RIESGO", "VALOR_EN_RIESGO",
+    "UNIDADES_ELEGIBLES", "UNIDADES_PLANEADAS_ENGINE", "UNIDADES_ENVIADAS_TOTAL",
+    "UNIDADES_NO_ENVIADAS", "PCT_ENVIADO", "ESTATUS", "MOTIVO_NO_ENVIO",
+    "TIENDAS_ELEGIBLES", "TIENDAS_ENVIADAS", "LIMITADO_POR_TAREAS",
+    "TOPE_DOH_POR_TAREAS", "TOPE_POR_TIENDA_U",
+    "WAREHOUSE_DESTINATION", "WAREHOUSE_NAME", "CITY",
+    "UNIDADES_ENVIADAS_DESTINO", "PLANNED_DATE", "STORAGE",
+]
+
+
+def build_merma_traceability_rows(
+    trace_rows: list[dict[str, Any]],
+    allocation_rows: list[dict[str, Any]],
+    catalogs,
+) -> list[dict[str, Any]]:
+    """Trazabilidad del riesgo de merma: qué se reportó y a dónde se mandó.
+
+    Una fila por origen-SKU-destino enviado; si un origen-SKU no se envió (o se
+    envió incompleto) la fila lleva el motivo. Lo enviado sale de las líneas
+    FINALES de Shalashaska en ``allocation_rows`` (después de cualquier ajuste
+    posterior), no de lo que el engine planeó.
+    """
+    sent: dict[tuple[int, int], dict[int, dict[str, Any]]] = defaultdict(dict)
+    for line in allocation_rows:
+        if SHALASHASKA_REASON not in str(line.get(PLANNING_REASON_COLUMN, "")):
+            continue
+        key = (int(line["WAREHOUSE_SOURCE"]), int(line["RETAIL_ID"]))
+        destination = int(line["WAREHOUSE_DESTINATION"])
+        entry = sent[key].setdefault(
+            destination,
+            {
+                "units": 0,
+                "city": line.get("CITY", ""),
+                "planned_date": line.get("PLANNED_DATE", ""),
+                "storage": line.get("STORAGE", ""),
+            },
+        )
+        entry["units"] += int(line.get("QUANTITY", 0) or 0)
+
+    rows: list[dict[str, Any]] = []
+    ordered = sorted(
+        trace_rows,
+        key=lambda t: (
+            int(t["WAREHOUSE_SOURCE"]), str(t["FECHA_CADUCIDAD"]), int(t["RETAIL_ID"]),
+        ),
+    )
+    for trace in ordered:
+        key = (int(trace["WAREHOUSE_SOURCE"]), int(trace["RETAIL_ID"]))
+        destinations = sent.get(key, {})
+        sent_total = sum(entry["units"] for entry in destinations.values())
+        risk = int(trace["UNIDADES_EN_RIESGO"])
+        unsent = max(risk - sent_total, 0)
+        planned = int(trace["UNIDADES_PLANEADAS"])
+        reason = str(trace.get("MOTIVO_NO_ENVIO", ""))
+        if unsent > 0 and not reason:
+            reason = (
+                "FRACCION_O_STOCK_ORIGEN"
+                if int(trace["UNIDADES_ELEGIBLES"]) < risk
+                else ""
+            )
+        if sent_total < planned:
+            reason = (reason + " | " if reason else "") + "RETIRADO_POR_ENGINE_POSTERIOR"
+        if sent_total >= risk:
+            status, reason = "ENVIADO_COMPLETO", ""
+        elif sent_total > 0:
+            status = "ENVIADO_PARCIAL"
+        else:
+            status = "NO_ENVIADO"
+        product_name = catalogs.product_catalog.get(key[1], {}).get("PRODUCT_NAME", "")
+        common = {
+            "WAREHOUSE_SOURCE": key[0],
+            "RETAIL_ID": key[1],
+            "PRODUCT_NAME": product_name,
+            "FECHA_LLEGADA": trace["FECHA_LLEGADA"],
+            "FECHA_CADUCIDAD": trace["FECHA_CADUCIDAD"],
+            "DIAS_A_CADUCIDAD": trace["DIAS_A_CADUCIDAD"],
+            "UNIDADES_EN_RIESGO": risk,
+            "VALOR_EN_RIESGO": trace["VALOR_EN_RIESGO"],
+            "UNIDADES_ELEGIBLES": trace["UNIDADES_ELEGIBLES"],
+            "UNIDADES_PLANEADAS_ENGINE": planned,
+            "UNIDADES_ENVIADAS_TOTAL": sent_total,
+            "UNIDADES_NO_ENVIADAS": unsent,
+            "PCT_ENVIADO": round(100.0 * sent_total / risk, 1) if risk else 0.0,
+            "ESTATUS": status,
+            "MOTIVO_NO_ENVIO": reason,
+            "TIENDAS_ELEGIBLES": trace["TIENDAS_ELEGIBLES"],
+            "TIENDAS_ENVIADAS": len(destinations),
+            "LIMITADO_POR_TAREAS": bool(trace["LIMITADO_POR_TAREAS"]),
+            "TOPE_DOH_POR_TAREAS": bool(trace["TOPE_DOH_POR_TAREAS"]),
+            "TOPE_POR_TIENDA_U": trace["TOPE_POR_TIENDA_U"],
+        }
+        if not destinations:
+            rows.append(
+                {**common, "WAREHOUSE_DESTINATION": "", "WAREHOUSE_NAME": "", "CITY": "",
+                 "UNIDADES_ENVIADAS_DESTINO": 0, "PLANNED_DATE": "", "STORAGE": ""}
+            )
+            continue
+        for destination, entry in sorted(
+            destinations.items(), key=lambda item: (-item[1]["units"], item[0])
+        ):
+            store = catalogs.stores.get(destination, {})
+            rows.append(
+                {
+                    **common,
+                    "WAREHOUSE_DESTINATION": destination,
+                    "WAREHOUSE_NAME": store.get("warehouse_name", ""),
+                    "CITY": entry["city"] or store.get("city", ""),
+                    "UNIDADES_ENVIADAS_DESTINO": entry["units"],
+                    "PLANNED_DATE": entry["planned_date"],
+                    "STORAGE": entry["storage"],
+                }
+            )
+    return rows
+
+
 def split_sotano_ceda_bulks(
     local_files: list[Path],
     result,
@@ -5002,6 +5120,13 @@ def build_planning_analytics(
         }
     )
 
+    consolidated_store_accumulators: dict[
+        tuple[str, int, str], dict[str, Any]
+    ] = defaultdict(
+        lambda: {"products": set(), "tasks": 0, "units": 0, "m3": 0.0}
+    )
+    consolidated_products: set[int] = set()
+
     source_order = list(dict.fromkeys(configured_origins))
     for source in source_order:
         source_accumulators[source]
@@ -5035,6 +5160,15 @@ def build_planning_analytics(
         city_data["tasks"] += 1
         city_data["units"] += quantity
         city_data["m3"] += line_m3
+
+        consolidated_data = consolidated_store_accumulators[
+            (city, destination, warehouse_name)
+        ]
+        consolidated_data["products"].add(sku)
+        consolidated_data["tasks"] += 1
+        consolidated_data["units"] += quantity
+        consolidated_data["m3"] += line_m3
+        consolidated_products.add(sku)
 
         store_data = source_store_accumulators[
             (source, city, destination, warehouse_name)
@@ -5151,6 +5285,29 @@ def build_planning_analytics(
             }
         )
 
+    sent_consolidated_rows = [
+        {
+            "CIUDAD": city,
+            "WAREHOUSE_ID": destination,
+            "TIENDA": warehouse_name,
+            "PRODUCTOS_DISTINTOS": len(data["products"]),
+            "TAREAS": data["tasks"],
+            "UNIDADES": data["units"],
+            "M3": round(data["m3"], 2),
+        }
+        for (city, destination, warehouse_name), data in consolidated_store_accumulators.items()
+    ]
+    sent_consolidated_rows.sort(
+        key=lambda row: (-row["UNIDADES"], row["WAREHOUSE_ID"])
+    )
+    sent_consolidated_totals = {
+        "TIENDAS": len(sent_consolidated_rows),
+        "PRODUCTOS_DISTINTOS": len(consolidated_products),
+        "TAREAS": sum(row["TAREAS"] for row in sent_consolidated_rows),
+        "UNIDADES": sum(row["UNIDADES"] for row in sent_consolidated_rows),
+        "M3": round(sum(row["M3"] for row in sent_consolidated_rows), 2),
+    }
+
     target_units, target_m3 = engine.planning_target_totals(eligible_rows)
     assigned_units = sum(int(row["CANTIDAD_ASIGNADA"]) for row in eligible_rows)
     # Solo Naked/Solidus (necesidad original de Fountain9) — para las
@@ -5196,6 +5353,8 @@ def build_planning_analytics(
         "stockout_city_rows": stockout_city_rows,
         "source_rows": source_rows,
         "source_details": source_details,
+        "sent_consolidated_rows": sent_consolidated_rows,
+        "sent_consolidated_totals": sent_consolidated_totals,
         "summary": {
             "eligible_cases": len(eligible_rows),
             "fully_covered_cases": len(fully_covered_rows),
@@ -8249,6 +8408,7 @@ def execute_planning(
         shalashaska_summary = empty_shalashaska_summary(
             include_shalashaska_engine
         )
+        shalashaska_trace_rows: list[dict[str, Any]] = []
         catalog_fill_rows: list[dict[str, Any]] = []
         include_avl_fill = include_solidus_engine and include_avl_fill
         include_preventive_fill = (
@@ -8452,6 +8612,7 @@ def execute_planning(
                 max_store_share=shalashaska_max_store_share,
                 task_limited_max_doh=shalashaska_task_limited_max_doh,
             )
+            shalashaska_trace_rows = shalashaska_summary.pop("trace_rows", [])
             if shalashaska_summary["units_not_placed"]:
                 result.warnings.append(
                     "Shalashaska: "
@@ -8949,6 +9110,13 @@ def execute_planning(
         )
         local_files = [Path(path) for path in local_files]
         phase("exports.workbook.done")
+        if shalashaska_summary["enabled"] and shalashaska_trace_rows:
+            merma_trace_path = output_dir / f"{MERMA_TRACE_PREFIX}{run_date:%d-%m-%Y}.csv"
+            merma_trace = build_merma_traceability_rows(
+                shalashaska_trace_rows, result.allocation_rows, catalogs
+            )
+            engine.write_csv(merma_trace_path, merma_trace, MERMA_TRACE_COLUMNS)
+            local_files.append(merma_trace_path)
         if include_venom_engine:
             reconciliation_path = output_dir / f"Conciliacion_Venom_{run_date:%d-%m-%Y}.csv"
             fields = ["normal_tasks_before", "normal_tasks_final", "normal_tasks_removed",
@@ -9379,6 +9547,71 @@ def report_table(
     )
     if total > MAX_DISPLAY_ROWS:
         st.caption(f"Mostrando {MAX_DISPLAY_ROWS:,} de {total:,} filas.")
+
+
+def render_sent_tables(analytics: dict[str, Any]) -> None:
+    """Lo que se manda: tabla consolidada y una por origen (formato del PDF).
+
+    Sale de las líneas reales de transferencia (las mismas del Bulk, sin
+    insumos) y muestra todas las tiendas, no solo el top del PDF.
+    """
+    consolidated = analytics.get("sent_consolidated_rows")
+    source_details = analytics.get("source_details", [])
+    if not consolidated and not source_details:
+        return
+
+    def table(rows: list[dict[str, Any]]) -> None:
+        report_table(
+            [
+                {
+                    "CIUDAD": row["CIUDAD"],
+                    "WH": row["WAREHOUSE_ID"],
+                    "TIENDA": row["TIENDA"],
+                    "PRODUCTOS": row["PRODUCTOS_DISTINTOS"],
+                    "TAREAS": row["TAREAS"],
+                    "UNIDADES": row["UNIDADES"],
+                    "M3": row["M3"],
+                }
+                for row in rows
+            ],
+            column_config={
+                "WH": st.column_config.NumberColumn("WH", format="%d", width="small"),
+                "PRODUCTOS": st.column_config.NumberColumn("PRODUCTOS", format="%d"),
+                "TAREAS": st.column_config.NumberColumn("TAREAS", format="%d"),
+                "UNIDADES": st.column_config.NumberColumn("UNIDADES", format="%d"),
+                "M3": st.column_config.NumberColumn("M³", format="%.2f"),
+            },
+            max_height=520,
+        )
+
+    st.markdown('<span class="section-label">LO QUE SE MANDA</span>', unsafe_allow_html=True)
+    st.caption(
+        "Una fila por tienda. Consolidado de todos los orígenes y una tabla por "
+        "origen. TAREAS = líneas del Bulk. Sin insumos."
+    )
+    labels = ["Consolidado"] + [
+        f"{detail['warehouse_source']} · {detail['name']}" for detail in source_details
+    ]
+    tabs = st.tabs(labels)
+    with tabs[0]:
+        totals = analytics.get("sent_consolidated_totals", {})
+        if totals:
+            st.caption(
+                f"{totals['TIENDAS']:,} tiendas · {totals['PRODUCTOS_DISTINTOS']:,} "
+                f"productos · {totals['TAREAS']:,} tareas · {totals['UNIDADES']:,} "
+                f"unidades · {totals['M3']:,.2f} m³"
+            )
+        table(consolidated or [])
+    for tab, detail in zip(tabs[1:], source_details):
+        with tab:
+            summary = detail["summary"]
+            st.caption(
+                f"{summary['TIENDAS_ATENDIDAS']:,} tiendas · "
+                f"{summary['PRODUCTOS_DISTINTOS']:,} productos · "
+                f"{summary['TAREAS']:,} tareas · {summary['UNIDADES']:,} unidades · "
+                f"{summary['M3']:,.2f} m³"
+            )
+            table(detail["store_rows"])
 
 
 def render_source_analysis(analytics: dict[str, Any]) -> None:
@@ -10634,6 +10867,18 @@ def render_primary_downloads(run: dict[str, Any]) -> None:
         key="download_zip_primary",
         use_container_width=True,
     )
+    for index, raw_path in enumerate(run["files"]):
+        trace_path = Path(raw_path)
+        if trace_path.name.startswith(MERMA_TRACE_PREFIX):
+            st.download_button(
+                "Descargar trazabilidad de merma (CSV)",
+                data=deferred_download(trace_path),
+                on_click="ignore",
+                file_name=trace_path.name,
+                mime="text/csv",
+                key=f"download_merma_trace_{index}",
+                use_container_width=True,
+            )
 
     bulk_pattern = re.compile(r"^BulkCD_(\d+)(?:_(.+))?\.csv$")
     bulk_paths = sorted(
@@ -10669,6 +10914,7 @@ def render_results(run: dict[str, Any]) -> None:
     planning_summary = run.get("analytics", {}).get("summary", {})
     st.markdown('<div class="result-title">PLANEACIÓN LISTA.</div>', unsafe_allow_html=True)
     render_primary_downloads(run)
+    render_sent_tables(run.get("analytics", {}))
     venom_status = run.get("venom", {})
     if venom_status.get("reconciliation_timed_out") or venom_status.get("reconciliation_memory_limited"):
         reason = "memoria disponible" if venom_status.get("reconciliation_memory_limited") else "tiempo de conciliación"
@@ -11048,8 +11294,10 @@ def render_results(run: dict[str, Any]) -> None:
         pdf_paths = [
             p for p in all_paths if p.name.startswith("Reporte_Ejecutivo_Planeacion_")
         ]
+        merma_trace_paths = [p for p in all_paths if p.name.startswith(MERMA_TRACE_PREFIX)]
         categorized = (
-            set(report_paths)
+            set(merma_trace_paths)
+            | set(report_paths)
             | set(bulk_paths)
             | set(fountain9_zero_paths)
             | set(catalog_healthy_paths)

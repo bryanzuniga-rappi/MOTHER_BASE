@@ -368,6 +368,9 @@ def apply_shalashaska_engine(
     summary["task_limited_max_doh"] = task_limited_max_doh
     summary["allowed_cities"] = sorted(allowed_cities) if allowed_cities is not None else []
     non_natural_keys = non_natural_keys or set()
+    # Trazabilidad: una fila por origen-SKU reportado en POR_MERMAR, con el
+    # motivo por el que no se envió (o no se envió completo).
+    trace: dict[tuple[int, int], dict[str, Any]] = {}
 
     blocked_city_set = set(blocked_cities)
 
@@ -426,11 +429,30 @@ def apply_shalashaska_engine(
         sku = int(row["RETAIL_ID"])
         risk_units = int(row["STOCK_AVAILABLE"])
         summary["units_reported"] += risk_units
+        trace_row = {
+            "WAREHOUSE_SOURCE": source,
+            "RETAIL_ID": sku,
+            "UNIDADES_EN_RIESGO": risk_units,
+            "VALOR_EN_RIESGO": round(float(row["VALUE_STOCK"]), 2),
+            "FECHA_LLEGADA": row["ARRIVAL_DATE"].isoformat(),
+            "FECHA_CADUCIDAD": row["EXPIRATION_DATE"].isoformat(),
+            "DIAS_A_CADUCIDAD": (row["EXPIRATION_DATE"] - run_date).days,
+            "UNIDADES_ELEGIBLES": 0,
+            "UNIDADES_PLANEADAS": 0,
+            "TIENDAS_ELEGIBLES": 0,
+            "LIMITADO_POR_TAREAS": False,
+            "TOPE_DOH_POR_TAREAS": False,
+            "TOPE_POR_TIENDA_U": "",
+            "MOTIVO_NO_ENVIO": "",
+        }
+        trace[(source, sku)] = trace_row
         if source not in config.origin_warehouses:
             summary["skipped_origin_not_selected"] += 1
+            trace_row["MOTIVO_NO_ENVIO"] = "ORIGEN_NO_SELECCIONADO"
             continue
         if sku in catalogs.excluded_products:
             summary["skipped_excluded_sku"] += 1
+            trace_row["MOTIVO_NO_ENVIO"] = "SKU_EXCLUIDO"
             continue
         if excluded_categories:
             category = catalogs.product_catalog.get(sku, {}).get("CATEGORY_NAME", "")
@@ -439,6 +461,7 @@ def apply_shalashaska_engine(
             elif is_sensitive_category(category, excluded_categories):
                 summary["skipped_sensitive_category"] += 1
                 summary["units_sensitive_excluded"] += risk_units
+                trace_row["MOTIVO_NO_ENVIO"] = "CATEGORIA_SENSIBLE"
                 continue
         summary["units_at_risk"] += risk_units
         summary["value_at_risk"] += float(row["VALUE_STOCK"])
@@ -450,7 +473,11 @@ def apply_shalashaska_engine(
         summary["units_held_back_by_fraction"] += risk_units - sendable_units
         eligible_units = min(sendable_units, remaining_stock)
         summary["units_capped_by_stock"] += max(sendable_units - eligible_units, 0)
+        trace_row["UNIDADES_ELEGIBLES"] = eligible_units
         if eligible_units <= 0:
+            trace_row["MOTIVO_NO_ENVIO"] = (
+                "FRACCION_EVACUACION" if sendable_units <= 0 else "SIN_STOCK_EN_ORIGEN"
+            )
             continue
         candidate = dict(row)
         priority_rank = 4
@@ -487,6 +514,7 @@ def apply_shalashaska_engine(
                 "STOCK_INFO": stock_info,
                 "STOCK_REMAINING": remaining_stock,
                 "PRIORITY_RANK": priority_rank,
+                "TRACE": trace_row,
             }
         )
         candidates.append(candidate)
@@ -527,6 +555,7 @@ def apply_shalashaska_engine(
         available = int(candidate["ELIGIBLE_UNITS"])
         if available <= 0:
             continue
+        trace_row = candidate["TRACE"]
         m3_per_unit = catalogs.volume_m3.get(sku, config.default_m3_per_unit)
         options: list[dict[str, Any]] = []
         for destination in destination_universe:
@@ -639,9 +668,11 @@ def apply_shalashaska_engine(
                 }
             )
 
+        trace_row["TIENDAS_ELEGIBLES"] = len(options)
         if not options:
             summary["skipped_no_store"] += 1
             summary["units_not_placed"] += available
+            trace_row["MOTIVO_NO_ENVIO"] = "SIN_TIENDA_ELEGIBLE"
             continue
         options.sort(key=_priority_key)
         existing_options = [option for option in options if option["existing_task"]]
@@ -665,7 +696,10 @@ def apply_shalashaska_engine(
             new_options.sort(key=lambda option: (-_absorb(option), *_priority_key(option)))
             summary["skus_truncated_by_tasks"] += 1
         selected_options = existing_options + new_options[:task_slots]
+        trace_row["LIMITADO_POR_TAREAS"] = bool(truncated_by_tasks)
+        trace_row["TOPE_DOH_POR_TAREAS"] = bool(doh_cap_active)
         if not selected_options:
+            trace_row["MOTIVO_NO_ENVIO"] = "SIN_TAREAS_DISPONIBLES"
             summary["skipped_task_limit"] += 1
             summary["units_not_placed"] += available
             summary["units_not_placed_task_limited"] += available
@@ -678,6 +712,9 @@ def apply_shalashaska_engine(
                 int(math.ceil(available / len(options) - 1e-9)),
                 1,
             )
+        trace_row["TOPE_POR_TIENDA_U"] = (
+            concentration_cap if concentration_cap is not None else ""
+        )
         capacity_left = {
             option["destination"]: (
                 min(_absorb(option), concentration_cap)
@@ -704,6 +741,7 @@ def apply_shalashaska_engine(
             {destination: quantity for destination, quantity in planned.items() if quantity > 0}
         )
         if not planned:
+            trace_row["MOTIVO_NO_ENVIO"] = "SIN_CAPACIDAD_EN_TIENDAS"
             summary["skipped_no_capacity"] += 1
             summary["units_not_placed"] += available
             if truncated_by_tasks:
@@ -871,7 +909,12 @@ def apply_shalashaska_engine(
             stores_sent.add(destination)
 
         unplaced = max(available - assigned_total, 0)
+        trace_row["UNIDADES_PLANEADAS"] = assigned_total
         if unplaced:
+            trace_row["MOTIVO_NO_ENVIO"] = (
+                "LIMITE_DE_TAREAS_Y_TOPES" if truncated_by_tasks
+                else "TOPE_POR_TIENDA_O_CAPACIDAD"
+            )
             summary["units_not_placed"] += unplaced
             if truncated_by_tasks:
                 summary["units_not_placed_task_limited"] += unplaced
@@ -899,4 +942,5 @@ def apply_shalashaska_engine(
     summary["value_protected"] = round(summary["value_protected"], 2)
     summary["stores"] = len(stores_sent)
     summary["products"] = len(products_sent)
+    summary["trace_rows"] = list(trace.values())
     return summary
